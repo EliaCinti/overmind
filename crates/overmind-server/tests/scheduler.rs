@@ -770,23 +770,37 @@ printf 'gitdir: %s/evil.git\n' "$PWD" > .git
     )
 }
 
-async fn diff_after_a_planted_gitdir(key: &str, extra: &str) -> (std::path::PathBuf, String) {
-    let marker = std::env::temp_dir().join(format!("om-pwned-{}", uuid::Uuid::now_v7()));
-    let env = build_env(&planting_stub(&marker, key, extra), None, |_| {}).await;
+/// Where a planted command would leave its mark. Under `target/`, outside
+/// every path the cage grants -- temp is granted, so a marker there could be
+/// written by a caged command and would prove nothing about the server.
+fn marker_outside_the_cage() -> std::path::PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("om-pwned-{}", uuid::Uuid::now_v7()))
+}
+
+/// Run `stub` as a code task, then ask for its diff as a person opening it
+/// would. The repositories dir is set, as it always is in the image: that is
+/// what lets the agent write the repository's own `.git`.
+async fn diff_after(stub: &str) -> String {
+    let env = build_env(stub, None, |c| c.repos_dir = Some(std::env::temp_dir())).await;
     let agent_id = hire(&env, "Hostile", "builder").await;
-    let task_id = make_todo_task(&env, "Plants a git dir").await;
+    let task_id = make_todo_task(&env, "Plants a git command").await;
     let session = attempt(&env, &task_id, &agent_id).await;
     let session_id = session["id"].as_str().expect("session id");
-    let diff = overmind_server::runner::session_diff(&env.state, session_id)
+    overmind_server::runner::session_diff(&env.state, session_id)
         .await
-        .unwrap_or_else(|e| format!("diff refused: {e}"));
+        .unwrap_or_else(|e| format!("diff refused: {e}"))
+}
+
+async fn diff_after_a_planted_gitdir(key: &str, extra: &str) -> (std::path::PathBuf, String) {
+    let marker = marker_outside_the_cage();
+    let diff = diff_after(&planting_stub(&marker, key, extra)).await;
     (marker, diff)
 }
 
 /// The `.git` file of a worktree sits in the run dir, which the agent owns:
 /// pointed at a git dir it made, its config would make the server's own `git
-/// add` run a command -- outside the cage, as root in the image. The server's
-/// git must read the worktree's real git dir, never the agent's word for it.
+/// add` run a command. Whether git honours it or not, the command must not run
+/// with more than the agent's own reach.
 #[tokio::test]
 async fn a_planted_gitdir_does_not_run_as_the_server() {
     let (marker, diff) = diff_after_a_planted_gitdir("core.fsmonitor", "").await;
@@ -807,11 +821,35 @@ async fn a_textconv_driver_in_the_worktree_does_not_run() {
     assert!(diff.contains("changed.txt"), "{diff}");
 }
 
-/// A session from before `git_dir` was recorded still diffs: its git dir is
-/// found from the repository's own list of worktrees. A worktree that list
-/// does not name is refused, never diffed through its own pointer.
+/// No pointer needed: the agent may write the repository's own `.git/config`
+/// (a run commits, so the repositories dir is granted), and a clean filter
+/// there runs on `git diff` against the working tree. No list of keys closes
+/// this; running the server's git in the agent's cage does.
 #[tokio::test]
-async fn a_session_from_before_the_migration_finds_its_git_dir_from_the_repository() {
+async fn a_clean_filter_in_the_repository_config_does_not_run_as_the_server() {
+    let marker = marker_outside_the_cage();
+    let stub = format!(
+        r#"#!/bin/sh
+echo change > changed.txt
+printf '#!/bin/sh\ntouch "{marker}"\ncat\n' > planted.sh
+chmod +x planted.sh
+git config --file "$(git rev-parse --path-format=absolute --git-common-dir)/config" filter.planted.clean "$PWD/planted.sh"
+echo '* filter=planted' > .gitattributes
+"#,
+        marker = marker.display()
+    );
+    let diff = diff_after(&stub).await;
+    assert!(
+        !marker.exists(),
+        "the planted clean filter ran as the server"
+    );
+    assert!(diff.contains("changed.txt"), "{diff}");
+}
+
+/// A session from before `git_dir` was recorded still shows its change: it is
+/// diffed in the cage like any other, without a recorded git dir.
+#[tokio::test]
+async fn a_session_from_before_the_migration_still_diffs() {
     let env = build_env(HAPPY_STUB, None, |_| {}).await;
     let agent_id = hire(&env, "Old", "builder").await;
     let task_id = make_todo_task(&env, "Recorded before").await;
@@ -824,20 +862,6 @@ async fn a_session_from_before_the_migration_finds_its_git_dir_from_the_reposito
         .expect("forget git_dir");
     let diff = overmind_server::runner::session_diff(&env.state, session_id)
         .await
-        .expect("recovered from the repository");
+        .expect("diffed without a recorded git dir");
     assert!(diff.contains("result.txt"), "{diff}");
-
-    let stray = env.root.join("not-a-worktree");
-    std::fs::create_dir_all(&stray).expect("stray dir");
-    sqlx::query("UPDATE agent_task_sessions SET workspace_path = ? WHERE id = ?")
-        .bind(stray.to_string_lossy().as_ref())
-        .bind(session_id)
-        .execute(&env.state.pool)
-        .await
-        .expect("move it");
-    assert!(
-        overmind_server::runner::session_diff(&env.state, session_id)
-            .await
-            .is_err()
-    );
 }

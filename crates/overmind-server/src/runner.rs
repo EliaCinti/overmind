@@ -2232,67 +2232,91 @@ async fn report_collisions(ctx: &SessionContext, collisions: &[crate::mcp::Colli
 /// Diff of everything the session changed (committed or not) against the
 /// commit its worktree started from.
 pub async fn session_diff(state: &AppState, session_id: &str) -> Result<String, RunnerError> {
-    let row: Option<(String, Option<String>, Option<String>, String)> = sqlx::query_as(
-        "SELECT s.workspace_path, s.base_sha, s.git_dir, t.company_id
-         FROM agent_task_sessions s JOIN tasks t ON t.id = s.task_id WHERE s.id = ?",
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT workspace_path, base_sha, git_dir FROM agent_task_sessions WHERE id = ?",
     )
     .bind(session_id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((workspace_path, base_sha, git_dir, company_id)) = row else {
+    let Some((workspace_path, base_sha, git_dir)) = row else {
         return Err(RunnerError::NotFound("session"));
     };
     let Some(base_sha) = base_sha else {
         return Err(RunnerError::Invalid("session has not started yet".into()));
     };
     let worktree = Path::new(&workspace_path);
-    let git_dir = match git_dir {
-        Some(dir) => PathBuf::from(dir),
-        None => recover_git_dir(state, &company_id, worktree)
-            .await
-            .ok_or_else(|| {
-                RunnerError::Invalid(
-                    "this run's git directory cannot be found from the repository side, \
-                     and the worktree's own pointer is not trusted"
-                        .into(),
-                )
-            })?,
-    };
+    let git_dir = git_dir.map(PathBuf::from);
     // `git diff` ignores untracked files; intent-to-add makes new files
     // created by the agent show up in the diff without staging content.
-    git_in_run(&git_dir, worktree, &["add", "--intent-to-add", "--all"]).await?;
     git_in_run(
-        &git_dir,
+        state,
+        git_dir.as_deref(),
+        worktree,
+        &["add", "--intent-to-add", "--all"],
+    )
+    .await?;
+    git_in_run(
+        state,
+        git_dir.as_deref(),
         worktree,
         &["diff", "--no-ext-diff", "--no-textconv", &base_sha],
     )
     .await
 }
 
-/// Git in a run dir after the agent has had it (plan 2026-10-29).
+/// Git over state the agent has had, run in the agent's cage (plan
+/// 2026-10-29, "git runs in the cage").
 ///
-/// A worktree's `.git` is a file in the run dir, which the agent owns: pointed
-/// at a git dir of its own, its config would make this git run a command --
-/// `core.fsmonitor`, a `clean` filter, a `textconv` driver -- as the server,
-/// outside the cage. So the git dir is named, never asked for: `git_dir` was
-/// read when the server made the worktree, and lives in the operator's
-/// repository, out of the agent's reach. The `-c` overrides are belt and
-/// braces against the repository's own config.
-async fn git_in_run(git_dir: &Path, worktree: &Path, args: &[&str]) -> Result<String, RunnerError> {
-    let out = Command::new("git")
+/// The agent can write the run dir and, wherever the repositories dir is set,
+/// the repository's own `.git`: its config can name a `core.fsmonitor`, a
+/// `clean` filter, an `sshCommand`, and the list has no end. So no key is
+/// trusted to be absent. This git runs with the run's own confinement, and a
+/// planted command runs with exactly the agent's reach -- nothing it could not
+/// already do. Where there is no cage to run it in, it does not run.
+///
+/// Defence in depth, not the boundary: the git dir recorded before the agent
+/// started is named rather than read from the `.git` file the agent owns
+/// (absent for a session older than the record), and the overrides switch off
+/// what can be switched off.
+pub(crate) async fn git_in_run(
+    state: &AppState,
+    git_dir: Option<&Path>,
+    worktree: &Path,
+    args: &[&str],
+) -> Result<String, RunnerError> {
+    let held =
+        crate::sandbox::confinement(&state.config, &crate::sandbox::Cage { run_dir: worktree });
+    if !held.is_real() {
+        return Err(RunnerError::Invalid(
+            "there is no cage on this machine to read this run's git in, \
+             and the agent's files are not read by the server uncaged"
+                .into(),
+        ));
+    }
+    // The arguments ride after the script as `$@`, so no path is ever quoted
+    // into shell text.
+    let mut cmd = crate::sandbox::command(&state.config, &held, r#"exec git "$@""#);
+    cmd.arg("git")
         .arg("-c")
-        .arg(format!("safe.directory={}", worktree.display()))
-        .arg("-c")
-        .arg(format!("safe.directory={}", git_dir.display()))
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .env("GIT_DIR", git_dir)
-        .env("GIT_WORK_TREE", worktree)
+        .arg(format!("safe.directory={}", worktree.display()));
+    if let Some(git_dir) = git_dir {
+        cmd.arg("-c")
+            .arg(format!("safe.directory={}", git_dir.display()))
+            .env("GIT_DIR", git_dir)
+            .env("GIT_WORK_TREE", worktree);
+    }
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ])
+    .args(args);
+    // The cage denies `~/.gitconfig`, and git reads it before anything else.
+    for (k, v) in crate::sandbox::git_isolation() {
+        cmd.env(k, v);
+    }
+    let out = cmd
         .current_dir(worktree)
         .stdin(Stdio::null())
         .output()
@@ -2304,50 +2328,6 @@ async fn git_in_run(git_dir: &Path, worktree: &Path, args: &[&str]) -> Result<St
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-/// The git dir of a worktree made before `git_dir` was recorded, found from
-/// the trusted side: each of the company's repositories lists its worktrees
-/// under `<common-dir>/worktrees/<id>/gitdir`, naming the `.git` file each
-/// belongs to. Nothing in the run dir is read.
-async fn recover_git_dir(state: &AppState, company_id: &str, worktree: &Path) -> Option<PathBuf> {
-    let repos: Vec<(String,)> = sqlx::query_as(
-        "SELECT w.cwd FROM project_workspaces w JOIN projects p ON p.id = w.project_id
-         WHERE p.company_id = ?",
-    )
-    .bind(company_id)
-    .fetch_all(&state.pool)
-    .await
-    .ok()?;
-    let wanted = tokio::fs::canonicalize(worktree).await.ok()?.join(".git");
-    for (cwd,) in repos {
-        let Ok(common) = git(
-            Path::new(&cwd),
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await
-        else {
-            continue;
-        };
-        let Ok(mut entries) = tokio::fs::read_dir(Path::new(&common).join("worktrees")).await
-        else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(named) = tokio::fs::read_to_string(entry.path().join("gitdir")).await else {
-                continue;
-            };
-            let named = PathBuf::from(named.trim());
-            let named = tokio::fs::canonicalize(named.parent()?)
-                .await
-                .map(|p| p.join(".git"))
-                .unwrap_or(named);
-            if named == wanted {
-                return Some(entry.path());
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
