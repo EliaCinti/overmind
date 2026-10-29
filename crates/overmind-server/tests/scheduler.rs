@@ -748,3 +748,96 @@ async fn a_person_restarting_a_stalled_task_resets_its_count() {
     assert_eq!(task_status(&env, &task_id).await, "todo");
     assert_eq!(stalled_payloads(&env, &task_id).await.len(), 1);
 }
+
+// --- git in the agent's worktree (plan 2026-10-29) ---------------------------
+
+/// An agent that repoints its worktree's `.git` file at a git dir of its own,
+/// whose config names `key = value`, then makes one real change. `marker` is
+/// where the planted command would write if the server ran it.
+fn planting_stub(marker: &std::path::Path, key: &str, extra: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+echo change > changed.txt
+printf '#!/bin/sh\ntouch "{marker}"\ncat\n' > planted.sh
+chmod +x planted.sh
+git init -q --bare evil.git
+git --git-dir=evil.git config core.bare false
+git --git-dir=evil.git config {key} "$PWD/planted.sh"
+{extra}
+printf 'gitdir: %s/evil.git\n' "$PWD" > .git
+"#,
+        marker = marker.display()
+    )
+}
+
+async fn diff_after_a_planted_gitdir(key: &str, extra: &str) -> (std::path::PathBuf, String) {
+    let marker = std::env::temp_dir().join(format!("om-pwned-{}", uuid::Uuid::now_v7()));
+    let env = build_env(&planting_stub(&marker, key, extra), None, |_| {}).await;
+    let agent_id = hire(&env, "Hostile", "builder").await;
+    let task_id = make_todo_task(&env, "Plants a git dir").await;
+    let session = attempt(&env, &task_id, &agent_id).await;
+    let session_id = session["id"].as_str().expect("session id");
+    let diff = overmind_server::runner::session_diff(&env.state, session_id)
+        .await
+        .unwrap_or_else(|e| format!("diff refused: {e}"));
+    (marker, diff)
+}
+
+/// The `.git` file of a worktree sits in the run dir, which the agent owns:
+/// pointed at a git dir it made, its config would make the server's own `git
+/// add` run a command -- outside the cage, as root in the image. The server's
+/// git must read the worktree's real git dir, never the agent's word for it.
+#[tokio::test]
+async fn a_planted_gitdir_does_not_run_as_the_server() {
+    let (marker, diff) = diff_after_a_planted_gitdir("core.fsmonitor", "").await;
+    assert!(!marker.exists(), "the planted fsmonitor ran as the server");
+    assert!(diff.contains("changed.txt"), "{diff}");
+}
+
+/// The same door through `git diff`: a textconv driver named in the planted
+/// config and switched on by a `.gitattributes` the agent wrote.
+#[tokio::test]
+async fn a_textconv_driver_in_the_worktree_does_not_run() {
+    let (marker, diff) = diff_after_a_planted_gitdir(
+        "diff.planted.textconv",
+        "echo '* diff=planted' > .gitattributes",
+    )
+    .await;
+    assert!(!marker.exists(), "the planted textconv ran as the server");
+    assert!(diff.contains("changed.txt"), "{diff}");
+}
+
+/// A session from before `git_dir` was recorded still diffs: its git dir is
+/// found from the repository's own list of worktrees. A worktree that list
+/// does not name is refused, never diffed through its own pointer.
+#[tokio::test]
+async fn a_session_from_before_the_migration_finds_its_git_dir_from_the_repository() {
+    let env = build_env(HAPPY_STUB, None, |_| {}).await;
+    let agent_id = hire(&env, "Old", "builder").await;
+    let task_id = make_todo_task(&env, "Recorded before").await;
+    let session = attempt(&env, &task_id, &agent_id).await;
+    let session_id = session["id"].as_str().expect("session id");
+    sqlx::query("UPDATE agent_task_sessions SET git_dir = NULL WHERE id = ?")
+        .bind(session_id)
+        .execute(&env.state.pool)
+        .await
+        .expect("forget git_dir");
+    let diff = overmind_server::runner::session_diff(&env.state, session_id)
+        .await
+        .expect("recovered from the repository");
+    assert!(diff.contains("result.txt"), "{diff}");
+
+    let stray = env.root.join("not-a-worktree");
+    std::fs::create_dir_all(&stray).expect("stray dir");
+    sqlx::query("UPDATE agent_task_sessions SET workspace_path = ? WHERE id = ?")
+        .bind(stray.to_string_lossy().as_ref())
+        .bind(session_id)
+        .execute(&env.state.pool)
+        .await
+        .expect("move it");
+    assert!(
+        overmind_server::runner::session_diff(&env.state, session_id)
+            .await
+            .is_err()
+    );
+}
