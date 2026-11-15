@@ -1567,6 +1567,17 @@ pub(crate) fn trait_model(traits_json: &str) -> String {
         .unwrap_or_else(|| crate::model::default_model().id.to_string())
 }
 
+pub(crate) fn trait_reasoning_effort(traits_json: &str) -> Option<String> {
+    serde_json::from_str::<Value>(traits_json)
+        .ok()
+        .and_then(|v| {
+            v.get("reasoning_effort")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|s| !s.is_empty())
+}
+
 pub(crate) fn agent_command(
     state: &AppState,
     caged: bool,
@@ -2294,6 +2305,10 @@ async fn run_process(ctx: &SessionContext, resume: bool) -> Outcome {
         .env("OVERMIND_TASK_DESCRIPTION", &ctx.description)
         .env("OVERMIND_AGENT_TRAITS", &ctx.agent_traits)
         .env("OVERMIND_AGENT_MODEL", trait_model(&ctx.agent_traits))
+        .env(
+            "OVERMIND_REASONING_EFFORT",
+            trait_reasoning_effort(&ctx.agent_traits).unwrap_or_default(),
+        )
         .env(
             "OVERMIND_MEMORY_CONTEXT",
             memory_context.as_deref().unwrap_or(""),

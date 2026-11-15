@@ -497,3 +497,106 @@ async fn an_agent_cannot_be_hired_on_or_patched_to_a_model_without_an_active_acc
     assert_eq!(body["remedy"]["kind"], json!("connect_account"));
     assert_eq!(body["remedy"]["provider"], json!("google"));
 }
+
+/// The model catalog recognizes next-gen frontier models and short canonical aliases.
+#[test]
+fn model_catalog_recognises_next_gen_models_and_canonical_aliases() {
+    let next_gen = [
+        "claude-opus-5-5",
+        "claude-opus-fable",
+        "gpt-6-astra",
+        "gpt-6-1",
+        "gemini-argon",
+        "gemini-hydrogen",
+    ];
+    for id in next_gen {
+        assert!(
+            overmind_server::model::is_known(id),
+            "next-gen model {id} should be known in the catalog"
+        );
+        let m = overmind_server::model::lookup(id).expect("lookup model");
+        assert_eq!(m.id, id);
+    }
+
+    // Canonical alias resolution
+    let aliases = [
+        ("fable", "claude-opus-fable"),
+        ("opus-fable", "claude-opus-fable"),
+        ("opus-5-5", "claude-opus-5-5"),
+        ("opus-5.5", "claude-opus-5-5"),
+        ("astra", "gpt-6-astra"),
+        ("gpt-6.1", "gpt-6-1"),
+        ("argon", "gemini-argon"),
+        ("hydrogen", "gemini-hydrogen"),
+    ];
+    for (alias, canonical) in aliases {
+        let m = overmind_server::model::lookup(alias)
+            .unwrap_or_else(|| panic!("alias {alias} should resolve"));
+        assert_eq!(m.id, canonical, "alias {alias} should map to {canonical}");
+    }
+}
+
+/// Reasoning effort is validated on hire and traits patch, accepting low/medium/high/max
+/// and rejecting invalid effort levels.
+#[tokio::test]
+async fn reasoning_effort_validation_and_patching() {
+    let env = setup().await;
+
+    // Invalid effort level is rejected on hire
+    let (status, body) = send(
+        &env.app,
+        "POST",
+        &format!("/api/companies/{}/agents", env.company_id),
+        Some(json!({
+            "name": "SuperThinker",
+            "archetype": "builder",
+            "traits": { "reasoning_effort": "ultra" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("invalid reasoning effort `ultra`"),
+        "error must explain the effort rejection: {body}"
+    );
+
+    // Valid effort level is accepted on hire
+    let (status, hired) = send(
+        &env.app,
+        "POST",
+        &format!("/api/companies/{}/agents", env.company_id),
+        Some(json!({
+            "name": "DeepThinker",
+            "archetype": "builder",
+            "traits": { "reasoning_effort": "high" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hired}");
+    assert_eq!(hired["traits"]["reasoning_effort"], json!("high"));
+    let agent_id = hired["id"].as_str().expect("agent id");
+
+    // Patching to another valid level succeeds
+    let (status, patched) = send(
+        &env.app,
+        "POST",
+        &format!("/api/agents/{agent_id}/traits"),
+        Some(json!({ "reasoning_effort": "max" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["traits"]["reasoning_effort"], json!("max"));
+
+    // Patching to an invalid level is rejected
+    let (status, bad_patch) = send(
+        &env.app,
+        "POST",
+        &format!("/api/agents/{agent_id}/traits"),
+        Some(json!({ "reasoning_effort": "extreme" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_patch}");
+}

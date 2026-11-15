@@ -9,6 +9,7 @@ export type TaskStatus =
   "backlog" | "todo" | "in_progress" | "in_review" | "blocked" | "stalled" | "done" | "cancelled";
 
 export type TaskPriority = "low" | "medium" | "high" | "urgent";
+export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export interface AgentTraits {
   focus_areas: string[];
@@ -22,6 +23,8 @@ export interface AgentTraits {
   /** The tools this agent holds, by name from the operator's registry (ADR-0036).
    *  Absent on agents hired before it existed. */
   tools?: string[];
+  /** Reasoning effort level for reasoning models. */
+  reasoning_effort?: ReasoningEffort;
 }
 
 /** The *function* an agent performs (ADR-0021). */

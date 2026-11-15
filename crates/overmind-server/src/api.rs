@@ -1724,6 +1724,13 @@ fn validate_traits(tools: &crate::db::AgentTools, traits: &AgentTraits) -> Resul
             traits.model
         )));
     }
+    if let Some(ref effort) = traits.reasoning_effort
+        && !["low", "medium", "high", "max"].contains(&effort.as_str())
+    {
+        return Err(ApiError::Invalid(format!(
+            "invalid reasoning effort `{effort}`: must be low, medium, high, or max"
+        )));
+    }
     Ok(())
 }
 

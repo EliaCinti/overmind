@@ -201,6 +201,10 @@ pub struct AgentTraits {
     /// rather than failing to deserialize.
     #[serde(default)]
     pub multimodal: bool,
+    /// Reasoning effort level (e.g. "low", "medium", "high", "max") for models supporting
+    /// adaptive reasoning or thinking budgets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Partial override applied on top of an archetype's defaults at hire time
@@ -215,6 +219,7 @@ pub struct TraitsPatch {
     pub model: Option<String>,
     pub multimodal: Option<bool>,
     pub tools: Option<Vec<String>>,
+    pub reasoning_effort: Option<String>,
 }
 
 /// What a domain contributes on top of a function's defaults (ADR-0021).
@@ -267,6 +272,9 @@ impl AgentTraits {
         }
         if let Some(v) = patch.tools {
             self.tools = v;
+        }
+        if let Some(v) = patch.reasoning_effort {
+            self.reasoning_effort = Some(v);
         }
         self
     }

@@ -110,6 +110,12 @@ export const en = {
     standard: "Standard",
     strict: "Strict",
   },
+  effort: {
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    max: "Max",
+  },
   // The two axes of characterization (ADR-0021). Keyed by the server's own
   // slugs, like `status` and `autonomy`, so a catalog row added server-side
   // fails the build until every language names it. A slug that is *not* here is
@@ -510,6 +516,7 @@ export const en = {
     provider: "Provider",
     providerFamily: "Model family",
     model: "Model",
+    effort: "Reasoning effort",
     noActiveAccountWarning: "No active account for {provider}. Connect one in the accounts panel.",
   },
   proposal: {
@@ -586,6 +593,8 @@ export const en = {
     strictness: "Review strictness",
     budget: "Monthly budget · {amount}",
     model: "Model",
+    effort: "Reasoning effort",
+    previewEffort: " Reasoning effort is {effort}.",
     tools: "Tools",
     toolsHint:
       "MCP servers the operator declared on this machine. Granted per agent and written into the run's own configuration — an agent holds exactly what you grant here, nothing it finds.",
@@ -768,6 +777,12 @@ export const it: Dictionary = {
     lenient: "Permissiva",
     standard: "Standard",
     strict: "Severa",
+  },
+  effort: {
+    low: "Basso",
+    medium: "Medio",
+    high: "Alto",
+    max: "Massimo",
   },
   archetype: {
     "chief-executive": "Direzione",
@@ -1160,6 +1175,7 @@ export const it: Dictionary = {
     provider: "Provider",
     providerFamily: "Famiglia modello",
     model: "Modello",
+    effort: "Livello di effort",
     noActiveAccountWarning: "Nessun account attivo per {provider}. Collegalo nel pannello account.",
   },
   proposal: {
@@ -1239,6 +1255,8 @@ export const it: Dictionary = {
     strictness: "Severità in revisione",
     budget: "Budget mensile · {amount}",
     model: "Modello",
+    effort: "Livello di effort",
+    previewEffort: " Livello di effort {effort}.",
     tools: "Strumenti",
     toolsHint:
       "Server MCP dichiarati dall'operatore su questa macchina. Concessi per agente e scritti nella configurazione del run — un agente ha esattamente ciò che concedi qui, niente che trova da sé.",

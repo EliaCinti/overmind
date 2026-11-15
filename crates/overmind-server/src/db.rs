@@ -986,6 +986,7 @@ fn builtin_archetypes() -> Vec<(&'static str, &'static str, &'static str, AgentT
         multimodal: false,
         // Tools are granted to a person's agent, never to a function (ADR-0036).
         tools: Vec::new(),
+        reasoning_effort: None,
     };
     vec![
         (
@@ -1021,6 +1022,7 @@ fn builtin_archetypes() -> Vec<(&'static str, &'static str, &'static str, AgentT
                 // The leader reads whatever you bring to the conversation.
                 multimodal: true,
                 tools: Vec::new(),
+                reasoning_effort: None,
             },
         ),
         (

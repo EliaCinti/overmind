@@ -33,6 +33,18 @@ pub struct Model {
 const CATALOG: &[Model] = &[
     // Anthropic
     Model {
+        id: "claude-opus-5-5",
+        display_name: "Claude Opus 5.5",
+        provider: "anthropic",
+        vision: true,
+    },
+    Model {
+        id: "claude-opus-fable",
+        display_name: "Claude Opus Fable",
+        provider: "anthropic",
+        vision: true,
+    },
+    Model {
         id: "claude-opus-5",
         display_name: "Claude Opus 5",
         provider: "anthropic",
@@ -57,6 +69,18 @@ const CATALOG: &[Model] = &[
         vision: true,
     },
     // OpenAI
+    Model {
+        id: "gpt-6-astra",
+        display_name: "GPT-6 Astra",
+        provider: "openai",
+        vision: true,
+    },
+    Model {
+        id: "gpt-6-1",
+        display_name: "GPT-6.1",
+        provider: "openai",
+        vision: true,
+    },
     Model {
         id: "gpt-5",
         display_name: "GPT-5",
@@ -89,6 +113,18 @@ const CATALOG: &[Model] = &[
     },
     // Google
     Model {
+        id: "gemini-argon",
+        display_name: "Gemini Argon",
+        provider: "google",
+        vision: true,
+    },
+    Model {
+        id: "gemini-hydrogen",
+        display_name: "Gemini Hydrogen",
+        provider: "google",
+        vision: true,
+    },
+    Model {
         id: "gemini-2.5-pro",
         display_name: "Gemini 2.5 Pro",
         provider: "google",
@@ -114,7 +150,16 @@ pub fn catalog() -> &'static [Model] {
 }
 
 pub fn lookup(id: &str) -> Option<&'static Model> {
-    CATALOG.iter().find(|m| m.id == id)
+    let canonical = match id {
+        "opus-5.5" | "opus-5-5" | "claude-opus-5.5" => "claude-opus-5-5",
+        "fable" | "opus-fable" | "claude-opus-fable" => "claude-opus-fable",
+        "astra" | "gpt-6-astra" => "gpt-6-astra",
+        "gpt-6.1" => "gpt-6-1",
+        "argon" => "gemini-argon",
+        "hydrogen" => "gemini-hydrogen",
+        other => other,
+    };
+    CATALOG.iter().find(|m| m.id == canonical || m.id == id)
 }
 
 pub fn is_known(id: &str) -> bool {

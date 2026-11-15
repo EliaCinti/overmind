@@ -1628,6 +1628,10 @@ async fn spawn_adapter(
         .env("OVERMIND_TASK_PROMPT", prompt)
         .env("OVERMIND_AGENT_TRAITS", traits)
         .env("OVERMIND_AGENT_MODEL", crate::runner::trait_model(traits))
+        .env(
+            "OVERMIND_REASONING_EFFORT",
+            crate::runner::trait_reasoning_effort(traits).unwrap_or_default(),
+        )
         .env("OVERMIND_MEMORY_CONTEXT", memory_context.unwrap_or(""))
         // Nothing is ever piped in, so say so. The child otherwise inherits the
         // server's stdin, and a server run as a daemon holds one that never

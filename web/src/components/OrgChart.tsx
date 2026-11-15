@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Crown, UserPlus, Pencil, Check, X, Pause, Play, Ban, ShieldCheck } from "lucide-react";
-import type { Agent, AgentBudget, Economy, Model, OrgProposal, PayWith, PlanWindow, Tool } from "../lib/api";
+import type { Agent, AgentBudget, Economy, Model, OrgProposal, PayWith, PlanWindow, ReasoningEffort, Tool } from "../lib/api";
 import { PLAN_WINDOWS } from "../lib/api";
 import { api } from "../lib/api";
 import { Button } from "./ui/button";
@@ -216,6 +216,9 @@ function Node({
             {agent.archetype} · {t(`autonomy.${agent.traits.autonomy}`)}
             {agent.traits.model && (
               <> · {models.find((m) => m.id === agent.traits.model)?.display_name ?? agent.traits.model}</>
+            )}
+            {agent.traits.reasoning_effort && (
+              <> · {t(`effort.${agent.traits.reasoning_effort}`)}</>
             )}
             {(agent.traits.tools?.length ?? 0) > 0 && (
               <> · {t("org.holds", { tools: (agent.traits.tools ?? []).join(", ") })}</>
@@ -505,6 +508,7 @@ function EditRow({
         : "anthropic");
   const [provider, setProvider] = useState<string>(initialProvider);
   const [selectedModel, setSelectedModel] = useState<string>(agent.traits.model ?? "");
+  const [effort, setEffort] = useState<ReasoningEffort>(agent.traits.reasoning_effort ?? "medium");
 
   const PROVIDER_OPTIONS = [
     { id: "anthropic", label: "Anthropic" },
@@ -580,8 +584,15 @@ function EditRow({
       ) {
         await run(api.setAgentBudget(agent.id, cents));
       }
-      if (selectedModel && selectedModel !== agent.traits.model) {
-        await run(api.patchAgentTraits(agent.id, { model: selectedModel }));
+      const modelChanged = selectedModel && selectedModel !== agent.traits.model;
+      const effortChanged = effort && effort !== (agent.traits.reasoning_effort ?? "medium");
+      if (modelChanged || effortChanged) {
+        await run(
+          api.patchAgentTraits(agent.id, {
+            model: selectedModel,
+            reasoning_effort: effort,
+          }),
+        );
       }
       await run(
         api.reassignAgent(agent.id, {
@@ -649,7 +660,7 @@ function EditRow({
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           {t("org.model")}
           <select
             value={selectedModel}
@@ -661,6 +672,19 @@ function EditRow({
                 {m.display_name} ({m.id})
               </option>
             ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {t("org.effort")}
+          <select
+            value={effort}
+            onChange={(e) => setEffort(e.target.value as ReasoningEffort)}
+            className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <option value="low">{t("effort.low")}</option>
+            <option value="medium">{t("effort.medium")}</option>
+            <option value="high">{t("effort.high")}</option>
+            <option value="max">{t("effort.max")}</option>
           </select>
         </label>
       </div>

@@ -8,6 +8,7 @@ import type {
   Autonomy,
   Domain,
   Model,
+  ReasoningEffort,
   ReviewStrictness,
   Tool,
 } from "../lib/api";
@@ -393,6 +394,24 @@ export function HireAgentDialog({
                   />
                 </Field>
 
+                <Field label={t("hire.effort")}>
+                  <Segmented<ReasoningEffort>
+                    value={traits.reasoning_effort ?? "medium"}
+                    onChange={(v) =>
+                      setTraits({
+                        ...traits,
+                        reasoning_effort: v,
+                      })
+                    }
+                    options={[
+                      { value: "low", label: t("effort.low") },
+                      { value: "medium", label: t("effort.medium") },
+                      { value: "high", label: t("effort.high") },
+                      { value: "max", label: t("effort.max") },
+                    ]}
+                  />
+                </Field>
+
                 <Field label={t("hire.multimodal")} hint={t("hire.multimodalHint")}>
                   <Chip
                     active={traits.multimodal}
@@ -550,7 +569,10 @@ function LivePreview({
         {t("hire.previewCapped")}
         <span className="mono">{formatCents(traits.monthly_budget_cents)}</span>
         {t("hire.previewPerMonth")}
-        <span className="mono">{traits.model}</span>.{traits.multimodal && t("hire.previewLooks")}
+        <span className="mono">{traits.model}</span>.
+        {traits.reasoning_effort &&
+          t("hire.previewEffort", { effort: t(`effort.${traits.reasoning_effort}`) })}
+        {traits.multimodal && t("hire.previewLooks")}
         {(traits.tools ?? []).length > 0 &&
           t("hire.previewTools", { tools: (traits.tools ?? []).join(", ") })}
         {hasBrief && t("hire.previewBrief")}
