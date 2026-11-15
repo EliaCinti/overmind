@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Crown, UserPlus, Pencil, Check, X, Pause, Play, Ban, ShieldCheck } from "lucide-react";
-import type { Agent, AgentBudget, Economy, OrgProposal, PayWith, PlanWindow, Tool } from "../lib/api";
+import type { Agent, AgentBudget, Economy, Model, OrgProposal, PayWith, PlanWindow, Tool } from "../lib/api";
 import { PLAN_WINDOWS } from "../lib/api";
 import { api } from "../lib/api";
 import { Button } from "./ui/button";
@@ -24,6 +24,7 @@ export function OrgChart({
   onChanged,
   onHireUnder,
   onTalkToCeo,
+  models = [],
 }: {
   agents: Agent[];
   budgets: AgentBudget[];
@@ -39,6 +40,7 @@ export function OrgChart({
   onChanged: () => void;
   onHireUnder: (managerId: string | null) => void;
   onTalkToCeo: () => void;
+  models?: Model[];
 }) {
   const t = useT();
   const active = agents.filter((a) => a.status !== "terminated");
@@ -93,6 +95,7 @@ export function OrgChart({
           depth={0}
           onChanged={onChanged}
           onHireUnder={onHireUnder}
+          models={models}
         />
         {active.length === 0 && (
           <p className="mt-6 text-center text-sm text-muted-foreground">{t("org.empty")}</p>
@@ -111,6 +114,7 @@ function Tree({
   depth,
   onChanged,
   onHireUnder,
+  models = [],
 }: {
   nodes: Agent[];
   childrenOf: (id: string) => Agent[];
@@ -120,6 +124,7 @@ function Tree({
   depth: number;
   onChanged: () => void;
   onHireUnder: (managerId: string | null) => void;
+  models?: Model[];
 }) {
   return (
     <div className={cn(depth > 0 && "ml-5 border-l border-border pl-4")}>
@@ -132,6 +137,7 @@ function Tree({
             economy={economy}
             onChanged={onChanged}
             onHireUnder={onHireUnder}
+            models={models}
           />
           <Tree
             nodes={childrenOf(agent.id)}
@@ -142,6 +148,7 @@ function Tree({
             depth={depth + 1}
             onChanged={onChanged}
             onHireUnder={onHireUnder}
+            models={models}
           />
         </div>
       ))}
@@ -156,6 +163,7 @@ function Node({
   economy,
   onChanged,
   onHireUnder,
+  models = [],
 }: {
   agent: Agent;
   agents: Agent[];
@@ -163,6 +171,7 @@ function Node({
   economy: Economy | null;
   onChanged: () => void;
   onHireUnder: (managerId: string | null) => void;
+  models?: Model[];
 }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
@@ -205,6 +214,9 @@ function Node({
           </div>
           <p className="text-xs text-muted-foreground">
             {agent.archetype} · {t(`autonomy.${agent.traits.autonomy}`)}
+            {agent.traits.model && (
+              <> · {models.find((m) => m.id === agent.traits.model)?.display_name ?? agent.traits.model}</>
+            )}
             {(agent.traits.tools?.length ?? 0) > 0 && (
               <> · {t("org.holds", { tools: (agent.traits.tools ?? []).join(", ") })}</>
             )}
@@ -236,6 +248,7 @@ function Node({
         <EditRow
           agent={agent}
           managerOptions={managerOptions}
+          models={models}
           onDone={() => setEditing(false)}
           onChanged={onChanged}
         />
@@ -464,11 +477,13 @@ function PlanLifeline({ windows }: { windows: Record<string, PlanWindow> }) {
 function EditRow({
   agent,
   managerOptions,
+  models = [],
   onDone,
   onChanged,
 }: {
   agent: Agent;
   managerOptions: Agent[];
+  models?: Model[];
   onDone: () => void;
   onChanged: () => void;
 }) {
@@ -479,6 +494,34 @@ function EditRow({
   // budget-exhausted notice says "raise its cap" — this is the control it
   // pointed at, missing until the first agent actually hit its cap.
   const [budget, setBudget] = useState(String(agent.traits.monthly_budget_cents / 100));
+
+  const currentModel = models.find((m) => m.id === agent.traits.model);
+  const initialProvider =
+    currentModel?.provider ??
+    (agent.traits.model?.startsWith("gemini")
+      ? "google"
+      : agent.traits.model?.startsWith("gpt") || agent.traits.model?.startsWith("o")
+        ? "openai"
+        : "anthropic");
+  const [provider, setProvider] = useState<string>(initialProvider);
+  const [selectedModel, setSelectedModel] = useState<string>(agent.traits.model ?? "");
+
+  const PROVIDER_OPTIONS = [
+    { id: "anthropic", label: "Anthropic" },
+    { id: "openai", label: "OpenAI" },
+    { id: "google", label: "Google" },
+  ] as const;
+
+  const handleProviderChange = (newProvider: string) => {
+    setProvider(newProvider);
+    const available = models.filter((m) => m.provider === newProvider);
+    if (available.length > 0 && !available.some((m) => m.id === selectedModel)) {
+      setSelectedModel(available[0].id);
+    }
+  };
+
+  const modelsForProvider = models.filter((m) => m.provider === provider);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Tools (ADR-0036): what the operator declared, granted to this agent after
@@ -516,31 +559,40 @@ function EditRow({
     setBusy(true);
     setError(null);
     try {
-      await p;
+      const res = await p;
       onChanged();
+      return res;
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.failed"));
+      throw e;
     } finally {
       setBusy(false);
     }
   };
 
   const save = async () => {
-    const cents = Math.round(parseFloat(budget.replace(",", ".")) * 100);
-    if (
-      Number.isFinite(cents) &&
-      cents >= 0 &&
-      cents !== agent.traits.monthly_budget_cents
-    ) {
-      await run(api.setAgentBudget(agent.id, cents));
+    try {
+      const cents = Math.round(parseFloat(budget.replace(",", ".")) * 100);
+      if (
+        Number.isFinite(cents) &&
+        cents >= 0 &&
+        cents !== agent.traits.monthly_budget_cents
+      ) {
+        await run(api.setAgentBudget(agent.id, cents));
+      }
+      if (selectedModel && selectedModel !== agent.traits.model) {
+        await run(api.patchAgentTraits(agent.id, { model: selectedModel }));
+      }
+      await run(
+        api.reassignAgent(agent.id, {
+          reports_to: manager === "" ? null : manager,
+          title,
+        }),
+      );
+      onDone();
+    } catch {
+      /* Keep panel open if validation or network error occurred */
     }
-    await run(
-      api.reassignAgent(agent.id, {
-        reports_to: manager === "" ? null : manager,
-        title,
-      }),
-    );
-    onDone();
   };
 
   return (
@@ -583,6 +635,34 @@ function EditRow({
             ))}
           </select>
         </label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {t("org.providerFamily")}
+          <select
+            value={provider}
+            onChange={(e) => handleProviderChange(e.target.value)}
+            className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {PROVIDER_OPTIONS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
+          {t("org.model")}
+          <select
+            value={selectedModel}
+            onChange={(e) => setSelectedModel(e.target.value)}
+            className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {modelsForProvider.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.display_name} ({m.id})
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       {registry.length > 0 && (
         <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -614,7 +694,7 @@ function EditRow({
           variant="outline"
           disabled={busy}
           onClick={() =>
-            run(agent.status === "paused" ? api.resumeAgent(agent.id) : api.pauseAgent(agent.id))
+            run(agent.status === "paused" ? api.resumeAgent(agent.id) : api.pauseAgent(agent.id)).catch(() => {})
           }
         >
           {agent.status === "paused" ? (
@@ -631,7 +711,7 @@ function EditRow({
           size="sm"
           variant="outline"
           disabled={busy}
-          onClick={() => run(api.setApprovalGate(agent.id, !agent.requires_approval))}
+          onClick={() => run(api.setApprovalGate(agent.id, !agent.requires_approval)).catch(() => {})}
         >
           <ShieldCheck className="h-4 w-4" />
           {agent.requires_approval ? t("org.dropApproval") : t("org.requireApproval")}
@@ -642,7 +722,7 @@ function EditRow({
           disabled={busy}
           onClick={() => {
             if (confirm(t("org.terminateConfirm", { name: agent.name })))
-              run(api.terminateAgent(agent.id));
+              run(api.terminateAgent(agent.id)).catch(() => {});
           }}
         >
           <Ban className="h-4 w-4" />

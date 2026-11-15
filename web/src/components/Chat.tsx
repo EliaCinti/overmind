@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { Markdown } from "./Markdown";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ArrowUpRight, Check, ChevronDown, Loader2, Paperclip, SendHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Loader2, Paperclip, SendHorizontal, Sparkles, Trash2, X } from "lucide-react";
 import type { Activity, Agent, Attachment, Message } from "../lib/api";
 import { ApiError, api } from "../lib/api";
 import { Button } from "./ui/button";
@@ -171,6 +171,28 @@ export function Chat({
     }
   }
 
+  const [clearing, setClearing] = useState(false);
+
+  async function handleClear() {
+    if (!currentId || clearing) return;
+    const name = agent?.name ?? "";
+    if (!window.confirm(t("chat.clearConfirm", { name }))) {
+      return;
+    }
+    setClearing(true);
+    try {
+      await api.clearConversation(companyId, currentId);
+      setMessages([]);
+      setPending(false);
+      setActivity(null);
+      onChanged();
+    } catch (e) {
+      console.error("Failed to clear conversation", e);
+    } finally {
+      setClearing(false);
+    }
+  }
+
   const noAgents = candidates.length === 0;
   const canSend = !noAgents && (draft.trim().length > 0 || files.length > 0) && !sending;
 
@@ -233,6 +255,20 @@ export function Chat({
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
+
+          {messages.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto text-muted-foreground hover:text-destructive"
+              onClick={handleClear}
+              disabled={clearing || pending}
+              title={t("chat.clear")}
+            >
+              <Trash2 className="h-4 w-4" />
+              <span className="hidden sm:inline">{t("chat.clear")}</span>
+            </Button>
+          )}
         </div>
       )}
 

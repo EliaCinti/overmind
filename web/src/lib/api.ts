@@ -55,6 +55,7 @@ export interface Domain {
 export interface Model {
   id: string;
   display_name: string;
+  provider: "anthropic" | "openai" | "google" | string;
   vision: boolean;
 }
 
@@ -952,6 +953,11 @@ export const api = {
       "POST",
       `/companies/${companyId}/agents/${agentId}/conversation/messages`,
       { content, attachment_ids: attachmentIds ?? [] },
+    ),
+  clearConversation: (companyId: string, agentId: string) =>
+    req<{ cleared: boolean; messages_deleted: number }>(
+      "DELETE",
+      `/companies/${companyId}/agents/${agentId}/conversation/messages`,
     ),
   /** Upload a file/image to an agent's thread; returns its attachment metadata. */
   uploadAttachment: (companyId: string, agentId: string, file: File): Promise<Attachment> =>

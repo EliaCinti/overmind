@@ -345,6 +345,7 @@ pub mod event_kind {
     pub const LOOP_CONSTRAINED: &str = "loop.constrained";
     pub const ARTIFACT_CREATED: &str = "artifact.created";
     pub const CONVERSATION_CREATED: &str = "conversation.created";
+    pub const CONVERSATION_CLEARED: &str = "conversation.cleared";
     pub const MESSAGE_POSTED: &str = "message.posted";
     pub const ATTACHMENT_ADDED: &str = "attachment.added";
     pub const MEETING_REQUESTED: &str = "meeting.requested";

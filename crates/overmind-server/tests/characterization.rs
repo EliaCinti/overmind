@@ -453,3 +453,47 @@ async fn a_model_we_do_not_ship_is_refused_at_the_boundary() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+/// An agent cannot be hired on or patched to a model whose provider has no active account.
+#[tokio::test]
+async fn an_agent_cannot_be_hired_on_or_patched_to_a_model_without_an_active_account() {
+    let env = setup().await;
+    // OpenAI has no active account in this test setup
+    let (status, body) = send(
+        &env.app,
+        "POST",
+        &format!("/api/companies/{}/agents", env.company_id),
+        Some(json!({
+            "name": "CodexWorker",
+            "archetype": "builder",
+            "traits": { "model": "gpt-4o" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["remedy"]["kind"], json!("connect_account"));
+    assert_eq!(body["remedy"]["provider"], json!("openai"));
+
+    // Hire an agent with default model (Anthropic has active account in setup)
+    let (status, hired) = send(
+        &env.app,
+        "POST",
+        &format!("/api/companies/{}/agents", env.company_id),
+        Some(json!({ "name": "Worker", "archetype": "builder" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hired}");
+    let agent_id = hired["id"].as_str().expect("agent id");
+
+    // Similarly, patching traits to an unconfigured provider's model is refused
+    let (status, body) = send(
+        &env.app,
+        "POST",
+        &format!("/api/agents/{agent_id}/traits"),
+        Some(json!({ "model": "gemini-2.5-pro" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["remedy"]["kind"], json!("connect_account"));
+    assert_eq!(body["remedy"]["provider"], json!("google"));
+}

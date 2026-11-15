@@ -635,3 +635,118 @@ async fn an_approvals_summary_speaks_the_companys_language() {
         "{v}"
     );
 }
+
+/// The models endpoint lists models with their provider family.
+#[tokio::test]
+async fn models_endpoint_returns_models_with_provider_and_known_ids() {
+    let (app, _) = setup().await;
+    let (status, body) = send(&app, "GET", "/api/models", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let models = body["models"].as_array().expect("models array");
+    assert!(!models.is_empty(), "catalog must not be empty");
+
+    let mut seen_providers = std::collections::HashSet::new();
+    for m in models {
+        let id = m["id"].as_str().expect("id string");
+        let display_name = m["display_name"].as_str().expect("display_name string");
+        let provider = m["provider"].as_str().expect("provider string");
+        let vision = m["vision"].as_bool().expect("vision bool");
+
+        assert!(!id.is_empty());
+        assert!(!display_name.is_empty());
+        assert!(vision, "all catalog models currently support vision");
+        seen_providers.insert(provider.to_string());
+    }
+
+    assert!(
+        seen_providers.contains("anthropic"),
+        "anthropic models must be listed"
+    );
+    assert!(
+        seen_providers.contains("openai"),
+        "openai models must be listed"
+    );
+    assert!(
+        seen_providers.contains("google"),
+        "google models must be listed"
+    );
+}
+
+/// Clearing a conversation deletes its messages and summaries and emits an audit event.
+#[tokio::test]
+async fn clearing_a_conversation_deletes_its_messages_and_emits_audit() {
+    let (app, state) = setup().await;
+    let (_, company) = send(
+        &app,
+        "POST",
+        "/api/companies",
+        Some(json!({ "name": "ClearingCo" })),
+    )
+    .await;
+    let company_id = company["id"].as_str().expect("company id").to_string();
+    let ceo = company["ceo"]["id"].as_str().expect("ceo id").to_string();
+
+    // Post a message in the thread
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/companies/{company_id}/agents/{ceo}/conversation/messages"),
+        Some(json!({ "content": "Ciao Rune, questa è una prova da cancellare" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // Verify conversation has messages
+    let (_, convo) = send(
+        &app,
+        "GET",
+        &format!("/api/companies/{company_id}/agents/{ceo}/conversation"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        convo["messages"].as_array().expect("messages array").len(),
+        1
+    );
+
+    // Delete the messages
+    let (status, res) = send(
+        &app,
+        "DELETE",
+        &format!("/api/companies/{company_id}/agents/{ceo}/conversation/messages"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["cleared"], json!(true));
+    assert_eq!(res["messages_deleted"], json!(1));
+
+    // Verify conversation is now empty
+    let (_, convo_after) = send(
+        &app,
+        "GET",
+        &format!("/api/companies/{company_id}/agents/{ceo}/conversation"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        convo_after["messages"]
+            .as_array()
+            .expect("messages array")
+            .len(),
+        0
+    );
+
+    // Verify audit event was appended
+    let audit_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, payload FROM audit_events WHERE company_id = ? AND kind = 'conversation.cleared'",
+    )
+    .bind(&company_id)
+    .fetch_all(&state.pool)
+    .await
+    .expect("query audit");
+    assert_eq!(audit_rows.len(), 1);
+    let payload: Value = serde_json::from_str(&audit_rows[0].1).expect("parse payload");
+    assert_eq!(payload["agent_id"], json!(ceo));
+    assert_eq!(payload["messages_deleted"], json!(1));
+}

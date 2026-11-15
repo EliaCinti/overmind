@@ -557,6 +557,7 @@ export default function App() {
                 onChanged={bump}
                 onHireUnder={openHire}
                 onTalkToCeo={() => setView("chat")}
+                models={models}
               />
             )}
           </main>

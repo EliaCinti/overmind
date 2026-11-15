@@ -13,39 +13,97 @@
 //! codes: validate where the value enters, not where it finally breaks.
 
 /// A model an agent may be put on.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Model {
     pub id: &'static str,
     /// Shown in the hire dialog. Not translated: a model name is a proper
     /// noun, like an archetype slug (ADR-0021).
     pub display_name: &'static str,
+    /// Which provider family bills for and runs this model (`anthropic`,
+    /// `openai`, `google`).
+    pub provider: &'static str,
     /// Whether the model can read images. Every model here can, which makes
     /// the multimodal check against it vacuous *today* — see `AgentTraits`
     /// for why it is written down anyway.
     pub vision: bool,
 }
 
-/// Ordered strongest-first: the founding CEO takes the head of the list, and
+/// Ordered strongest-first within provider: the founding CEO takes the head of the list, and
 /// the hire dialog offers them in this order.
 const CATALOG: &[Model] = &[
+    // Anthropic
     Model {
         id: "claude-opus-5",
         display_name: "Claude Opus 5",
+        provider: "anthropic",
         vision: true,
     },
     Model {
         id: "claude-opus-4-8",
         display_name: "Claude Opus 4.8",
+        provider: "anthropic",
         vision: true,
     },
     Model {
         id: "claude-sonnet-5",
         display_name: "Claude Sonnet 5",
+        provider: "anthropic",
         vision: true,
     },
     Model {
         id: "claude-haiku-4-5",
         display_name: "Claude Haiku 4.5",
+        provider: "anthropic",
+        vision: true,
+    },
+    // OpenAI
+    Model {
+        id: "gpt-5",
+        display_name: "GPT-5",
+        provider: "openai",
+        vision: true,
+    },
+    Model {
+        id: "o3",
+        display_name: "o3",
+        provider: "openai",
+        vision: true,
+    },
+    Model {
+        id: "o1",
+        display_name: "o1",
+        provider: "openai",
+        vision: true,
+    },
+    Model {
+        id: "gpt-4o",
+        display_name: "GPT-4o",
+        provider: "openai",
+        vision: true,
+    },
+    Model {
+        id: "gpt-4o-mini",
+        display_name: "GPT-4o mini",
+        provider: "openai",
+        vision: true,
+    },
+    // Google
+    Model {
+        id: "gemini-2.5-pro",
+        display_name: "Gemini 2.5 Pro",
+        provider: "google",
+        vision: true,
+    },
+    Model {
+        id: "gemini-2.5-flash",
+        display_name: "Gemini 2.5 Flash",
+        provider: "google",
+        vision: true,
+    },
+    Model {
+        id: "gemini-2.0-flash",
+        display_name: "Gemini 2.0 Flash",
+        provider: "google",
         vision: true,
     },
 ];
@@ -63,6 +121,16 @@ pub fn is_known(id: &str) -> bool {
     lookup(id).is_some()
 }
 
+/// The provider family (`anthropic`, `openai`, `google`) for a model.
+pub fn provider_of(id: &str) -> Option<&'static str> {
+    lookup(id).map(|m| m.provider)
+}
+
+/// All models belonging to a specific provider family.
+pub fn for_provider(provider: &str) -> Vec<&'static Model> {
+    CATALOG.iter().filter(|m| m.provider == provider).collect()
+}
+
 /// Whether this model can be given an image. An unknown model is treated as
 /// sightless: we do not guess capabilities for something we do not ship.
 pub fn supports_vision(id: &str) -> bool {
@@ -78,6 +146,7 @@ pub fn strongest() -> &'static Model {
     CATALOG.first().unwrap_or(&Model {
         id: "claude-opus-5",
         display_name: "Claude Opus 5",
+        provider: "anthropic",
         vision: true,
     })
 }

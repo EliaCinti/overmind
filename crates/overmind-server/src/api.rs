@@ -186,7 +186,7 @@ fn api_router() -> Router<AppState> {
         )
         .route(
             "/companies/{company_id}/agents/{agent_id}/conversation/messages",
-            post(post_message),
+            post(post_message).delete(clear_conversation),
         )
         .route(
             "/companies/{company_id}/agents/{agent_id}/conversation/attachments",
@@ -1624,10 +1624,20 @@ async fn list_domains(State(state): State<AppState>) -> Result<Json<Value>, ApiE
     Ok(Json(json!({ "domains": domains })))
 }
 
+#[derive(Deserialize, Default)]
+struct ModelsQuery {
+    provider: Option<String>,
+}
+
 /// The models an agent may run on. The hire dialog offered three strings that
 /// were not model identifiers at all until ADR-0021; it now reads this.
-async fn list_models() -> Json<Value> {
-    Json(json!({ "models": crate::model::catalog() }))
+async fn list_models(Query(query): Query<ModelsQuery>) -> Json<Value> {
+    let models = if let Some(ref p) = query.provider {
+        crate::model::for_provider(p)
+    } else {
+        crate::model::catalog().iter().collect()
+    };
+    Json(json!({ "models": models }))
 }
 
 /// The operator's tool registry, by name (ADR-0036): the name, the command
@@ -1754,13 +1764,18 @@ async fn hire_agent(
 
     // ADR-0051 decision 4: at hire, an agent cannot be hired if the provider
     // has no active account. Refused with connect_account so the remedy opens the panel.
-    let provider = crate::provider::current();
-    if crate::accounts::active(&state.pool, provider.vendor())
+    let provider_vendor = req
+        .traits
+        .model
+        .as_deref()
+        .and_then(crate::model::provider_of)
+        .unwrap_or_else(|| crate::provider::current().vendor());
+    if crate::accounts::active(&state.pool, provider_vendor)
         .await?
         .is_none()
     {
         let (message, remedy) =
-            crate::accounts::no_payer(&state, &company_id, provider.vendor()).await;
+            crate::accounts::no_payer(&state, &company_id, provider_vendor).await;
         return Err(ApiError::Remediable { message, remedy });
     }
     let mut tx = state.write_tx().await?;
@@ -3238,6 +3253,63 @@ async fn get_conversation(
     })))
 }
 
+/// Clear all messages in an agent's conversational thread.
+async fn clear_conversation(
+    State(state): State<AppState>,
+    Path((company_id, agent_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let convo: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM conversations WHERE company_id = ? AND agent_id = ?")
+            .bind(&company_id)
+            .bind(&agent_id)
+            .fetch_optional(&state.pool)
+            .await?;
+
+    let Some((conversation_id,)) = convo else {
+        return Ok(Json(json!({ "cleared": false, "messages_deleted": 0 })));
+    };
+
+    let mut tx = state.write_tx().await?;
+    let count: (i64,) = sqlx::query_as("SELECT count(*) FROM messages WHERE conversation_id = ?")
+        .bind(&conversation_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM messages WHERE conversation_id = ?")
+        .bind(&conversation_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM conversation_summaries WHERE conversation_id = ?")
+        .bind(&conversation_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM attachments WHERE conversation_id = ? AND message_id IS NOT NULL")
+        .bind(&conversation_id)
+        .execute(&mut *tx)
+        .await?;
+
+    audit::append(
+        &mut tx,
+        Some(&company_id),
+        None,
+        event_kind::CONVERSATION_CLEARED,
+        &json!({
+            "agent_id": agent_id,
+            "conversation_id": conversation_id,
+            "messages_deleted": count.0,
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    state.notify(&company_id);
+    Ok(Json(
+        json!({ "cleared": true, "messages_deleted": count.0 }),
+    ))
+}
+
 // ---------- meetings: bounded deliberation (M13 / ADR-0020) ----------
 
 #[derive(Deserialize)]
@@ -4287,6 +4359,29 @@ async fn patch_agent_traits(
     Path(agent_id): Path<String>,
     Json(patch): Json<TraitsPatch>,
 ) -> Result<Json<Value>, ApiError> {
+    // If the patch changes the model, verify the target provider has an active account
+    // BEFORE taking the write transaction (prevents SQLite pool deadlock).
+    if let Some(ref model) = patch.model {
+        let provider_vendor =
+            crate::model::provider_of(model).unwrap_or_else(|| crate::provider::current().vendor());
+        if crate::accounts::active(&state.pool, provider_vendor)
+            .await?
+            .is_none()
+        {
+            let company_row: Option<(String,)> =
+                sqlx::query_as("SELECT company_id FROM agents WHERE id = ?")
+                    .bind(&agent_id)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            let Some((company_id,)) = company_row else {
+                return Err(ApiError::NotFound("agent"));
+            };
+            let (message, remedy) =
+                crate::accounts::no_payer(&state, &company_id, provider_vendor).await;
+            return Err(ApiError::Remediable { message, remedy });
+        }
+    }
+
     let mut tx = state.write_tx().await?;
     let Some((company_id, before)) = agent_snapshot_by_id(&mut tx, &agent_id).await? else {
         return Err(ApiError::NotFound("agent"));

@@ -327,6 +327,35 @@ export function HireAgentDialog({
                   />
                 </Field>
 
+                <Field label={t("org.providerFamily")}>
+                  <Segmented
+                    value={
+                      models.find((m) => m.id === traits.model)?.provider ??
+                      (traits.model?.startsWith("gemini")
+                        ? "google"
+                        : traits.model?.startsWith("gpt") || traits.model?.startsWith("o")
+                          ? "openai"
+                          : "anthropic")
+                    }
+                    onChange={(prov) => {
+                      const matching = models.filter((m) => m.provider === prov);
+                      if (matching.length > 0) {
+                        const nextModel = matching[0];
+                        setTraits({
+                          ...traits,
+                          model: nextModel.id,
+                          multimodal: traits.multimodal && (nextModel.vision ?? true),
+                        });
+                      }
+                    }}
+                    options={[
+                      { value: "anthropic", label: "Anthropic" },
+                      { value: "openai", label: "OpenAI" },
+                      { value: "google", label: "Google" },
+                    ]}
+                  />
+                </Field>
+
                 <Field label={t("hire.model")}>
                   <Segmented
                     value={traits.model}
@@ -338,7 +367,29 @@ export function HireAgentDialog({
                           traits.multimodal && (models.find((m) => m.id === v)?.vision ?? true),
                       })
                     }
-                    options={models.map((m) => ({ value: m.id, label: m.display_name }))}
+                    options={(
+                      models.filter(
+                        (m) =>
+                          m.provider ===
+                          (models.find((mod) => mod.id === traits.model)?.provider ??
+                            (traits.model?.startsWith("gemini")
+                              ? "google"
+                              : traits.model?.startsWith("gpt") || traits.model?.startsWith("o")
+                                ? "openai"
+                                : "anthropic")),
+                      ).length > 0
+                        ? models.filter(
+                            (m) =>
+                              m.provider ===
+                              (models.find((mod) => mod.id === traits.model)?.provider ??
+                                (traits.model?.startsWith("gemini")
+                                  ? "google"
+                                  : traits.model?.startsWith("gpt") || traits.model?.startsWith("o")
+                                    ? "openai"
+                                    : "anthropic")),
+                          )
+                        : models
+                    ).map((m) => ({ value: m.id, label: m.display_name }))}
                   />
                 </Field>
 
