@@ -1081,7 +1081,10 @@ async fn openai_and_google_accounts_can_be_linked_activated_and_spawned() {
     let spawn_openai = accounts::for_spawn(&state, p_astra)
         .await
         .expect("spawn openai");
-    assert_eq!(spawn_openai.account_id.as_deref(), Some(openai_acc.id.as_str()));
+    assert_eq!(
+        spawn_openai.account_id.as_deref(),
+        Some(openai_acc.id.as_str())
+    );
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c").arg("echo \"$OPENAI_API_KEY\"");
     spawn_openai.apply(&mut cmd);
@@ -1095,7 +1098,10 @@ async fn openai_and_google_accounts_can_be_linked_activated_and_spawned() {
     let spawn_google = accounts::for_spawn(&state, p_gemini)
         .await
         .expect("spawn google");
-    assert_eq!(spawn_google.account_id.as_deref(), Some(google_acc.id.as_str()));
+    assert_eq!(
+        spawn_google.account_id.as_deref(),
+        Some(google_acc.id.as_str())
+    );
     let mut cmd_g = std::process::Command::new("sh");
     cmd_g.arg("-c").arg("echo \"$GEMINI_API_KEY\"");
     spawn_google.apply(&mut cmd_g);
@@ -1117,7 +1123,10 @@ async fn providers_api_lists_anthropic_openai_and_google() {
         .iter()
         .filter_map(|p| p["provider"].as_str())
         .collect();
-    assert!(vendors.contains(&"anthropic"), "contains anthropic: {vendors:?}");
+    assert!(
+        vendors.contains(&"anthropic"),
+        "contains anthropic: {vendors:?}"
+    );
     assert!(vendors.contains(&"openai"), "contains openai: {vendors:?}");
     assert!(vendors.contains(&"google"), "contains google: {vendors:?}");
 

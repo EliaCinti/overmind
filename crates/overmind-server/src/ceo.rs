@@ -967,7 +967,7 @@ async fn run_agent_turn_inner(
 
     let digest_line = digest_block.unwrap_or("");
     let prompt = format!(
-        "{persona}{brief_line}{tools_line}\n\nYour teammates:\n{team_block}{board_block}{digest_line}\n\nConversation so far:\n{convo_block}{memory_block}{decisions_block}{catalogue_block}{attach_block}\n\nRespond with a SINGLE JSON object on the LAST line of your output, and nothing after it:\n{{\"reply\": \"<your message to the user>\", \"tasks\": [{{\"title\": \"...\", \"description\": \"...\", \"execution_kind\": \"knowledge\", \"assignee\": \"<teammate name, optional>\"}}], \"escalate\": \"<optional note for the CEO>\", \"meeting\": {{\"topic\": \"...\", \"reason\": \"why the room is needed\", \"participants\": [\"<teammate name>\"], \"turn_cap\": 6}}, \"team\": {{\"summary\": \"why this shape\", \"members\": [{{\"name\": \"...\", \"archetype\": \"<function slug>\", \"domain\": \"<domain slug>\", \"title\": \"...\", \"reports_to\": \"<another member's name, or omit to report to you>\", \"brief\": \"...\", \"why\": \"why this person is on the team\"}}]}}}}\n{kinds_line} Omit \"assignee\" to leave a task unassigned. A task may carry \"after\": \"<title of another task, from this plan or open on the board>\" — it will wait, inherit that task's deliverables as inputs, and start when it completes. You may also include \"start\": [\"<title of an open task on the board>\"] to start or relaunch existing work (blocked tasks return to the queue first); use it instead of telling the user to press buttons — the same approval gates protect every start. Ask for a \"meeting\" only when the call genuinely needs colleagues in one room — a decision you should not take alone; name who must be there and say why. The human approves it before anyone meets, you may have only ONE request waiting at a time, and every request costs them an interruption — if you can take the call yourself, take it. Propose a \"team\" only when the company lacks the people for what the user described: name each hire, pick one archetype slug and one domain slug from the lists above, give them a plain-words title, say who they report to and why they are there. Nobody is hired until the user accepts, and they can drop members first. Return an empty tasks array and omit escalate/meeting/team when nothing is needed.\n\nTo hand the user a file — a document, a chart, a data file, a standalone code snippet, anything — write it into your current directory before you finish; it is attached to your reply. Any format. Files you were given are already here, so use a new name for anything you produce.{language}"
+        "{persona}{brief_line}{tools_line}\n\nYour teammates:\n{team_block}{board_block}{digest_line}\n\nConversation so far:\n{convo_block}{memory_block}{decisions_block}{catalogue_block}{attach_block}\n\nRespond with a SINGLE JSON object on the LAST line of your output, and nothing after it:\n{{\"reply\": \"<your message to the user>\", \"tasks\": [{{\"title\": \"...\", \"description\": \"...\", \"execution_kind\": \"knowledge\", \"assignee\": \"<teammate name, optional>\"}}], \"cancel_tasks\": [\"<title of open task to cancel>\"], \"dismiss_agents\": [{{\"name\": \"<teammate name>\", \"action\": \"pause\" | \"terminate\", \"reason\": \"...\"}}], \"escalate\": \"<optional note for the CEO>\", \"meeting\": {{\"topic\": \"...\", \"reason\": \"why the room is needed\", \"participants\": [\"<teammate name>\"], \"turn_cap\": 6}}, \"team\": {{\"summary\": \"why this shape\", \"members\": [{{\"name\": \"...\", \"archetype\": \"<function slug>\", \"domain\": \"<domain slug>\", \"title\": \"...\", \"reports_to\": \"<another member's name, or omit to report to you>\", \"brief\": \"...\", \"why\": \"why this person is on the team\"}}]}}}}\n{kinds_line} Omit \"assignee\" to leave a task unassigned. A task may carry \"after\": \"<title of another task, from this plan or open on the board>\" — it will wait, inherit that task's deliverables as inputs, and start when it completes. You may also include \"start\": [\"<title of an open task on the board>\"] to start or relaunch existing work (blocked tasks return to the queue first); use it instead of telling the user to press buttons — the same approval gates protect every start. You may also include \"cancel_tasks\": [\"<title of an open task on the board>\"] to cancel tasks that are obsolete, redundant or replaced by a new direction; cancelled tasks are removed from active work. You may also include \"dismiss_agents\": [{{\"name\": \"...\", \"action\": \"pause\" | \"terminate\", \"reason\": \"...\"}}] to pause or terminate agents that are no longer needed. Ask for a \"meeting\" only when the call genuinely needs colleagues in one room — a decision you should not take alone; name who must be there and say why. The human approves it before anyone meets, you may have only ONE request waiting at a time, and every request costs them an interruption — if you can take the call yourself, take it. Propose a \"team\" only when the company lacks the people for what the user described: name each hire, pick one archetype slug and one domain slug from the lists above, give them a plain-words title, say who they report to and why they are there. Nobody is hired until the user accepts, and they can drop members first. Return an empty tasks array and omit escalate/meeting/team/cancel_tasks/dismiss_agents when nothing is needed.\n\nTo hand the user a file — a document, a chart, a data file, a standalone code snippet, anything — write it into your current directory before you finish; it is attached to your reply. Any format. Files you were given are already here, so use a new name for anything you produce.{language}"
     );
 
     // Run the adapter in a throwaway scratch dir.
@@ -1379,6 +1379,113 @@ async fn run_agent_turn_inner(
         // a write failure must not abort the escalation and the meeting
         // request that follow it.
         let _ = post_system_message(state, company_id, conversation_id, &body).await;
+    }
+
+    // The `cancel_tasks` verb (Debts from CEO loop): cancels open tasks by title.
+    let cancels: Vec<String> = plan
+        .as_ref()
+        .and_then(|v| v.get("cancel_tasks").and_then(Value::as_array))
+        .map(|a| {
+            a.iter()
+                .filter_map(|item| {
+                    if let Some(s) = item.as_str() {
+                        Some(s.trim().to_string())
+                    } else {
+                        item.get("title")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                    }
+                })
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    for title in cancels {
+        let tasks: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, status FROM tasks WHERE company_id = ? AND title = ? AND status NOT IN ('done', 'cancelled')",
+        )
+        .bind(company_id)
+        .bind(&title)
+        .fetch_all(&state.pool)
+        .await?;
+        for (task_id, from_status) in tasks {
+            let mut tx = state.write_tx().await?;
+            sqlx::query("UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE id = ?")
+                .bind(now())
+                .bind(&task_id)
+                .execute(&mut *tx)
+                .await?;
+            audit::append(
+                &mut tx,
+                Some(company_id),
+                Some(&task_id),
+                event_kind::TASK_TRANSITIONED,
+                &json!({
+                    "from": from_status,
+                    "to": "cancelled",
+                    "via": name,
+                    "actor": "ceo",
+                    "title": title,
+                }),
+            )
+            .await?;
+            tx.commit().await?;
+            state.notify(company_id);
+        }
+    }
+
+    // The `dismiss_agents` / `pause_agents` verb (Debts from CEO loop): pauses or terminates agents.
+    if is_leader {
+        let dismissals = plan
+            .as_ref()
+            .and_then(|v| {
+                v.get("dismiss_agents")
+                    .or_else(|| v.get("pause_agents"))
+                    .and_then(Value::as_array)
+            })
+            .cloned()
+            .unwrap_or_default();
+        for d in dismissals {
+            let target_name = d.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let action = d.get("action").and_then(Value::as_str).unwrap_or("pause");
+            let reason = d.get("reason").and_then(Value::as_str).unwrap_or("");
+            if target_name.is_empty() {
+                continue;
+            }
+            if let Some(target_id) = resolve_teammate(state, company_id, target_name).await? {
+                if target_id == agent_id {
+                    // CEO cannot dismiss self
+                    continue;
+                }
+                let (target_status, event) = if action == "terminate" {
+                    ("terminated", event_kind::AGENT_TERMINATED)
+                } else {
+                    ("paused", event_kind::AGENT_PAUSED)
+                };
+                let mut tx = state.write_tx().await?;
+                sqlx::query("UPDATE agents SET status = ? WHERE id = ?")
+                    .bind(target_status)
+                    .bind(&target_id)
+                    .execute(&mut *tx)
+                    .await?;
+                audit::append(
+                    &mut tx,
+                    Some(company_id),
+                    None,
+                    event,
+                    &json!({
+                        "agent_id": target_id,
+                        "name": target_name,
+                        "status": target_status,
+                        "reason": reason,
+                        "via": name,
+                    }),
+                )
+                .await?;
+                tx.commit().await?;
+                state.notify(company_id);
+            }
+        }
     }
 
     // Cross-impact: a specialist can escalate to the leader (its own thread).
@@ -2108,5 +2215,28 @@ mod tests {
         assert!(out.ends_with("[truncated]"));
         // Ordinary prose is untouched, including its shape.
         assert_eq!(clamp_agent_text("  a real reason\n"), "a real reason");
+    }
+
+    #[test]
+    fn plan_recognises_cancel_tasks_and_dismiss_agents() {
+        let plan_str = r#"{
+            "reply": "Cleaning the board and pausing inactive agents.",
+            "tasks": [],
+            "cancel_tasks": ["Obsolete Task 1", "Duplicated Task 2"],
+            "dismiss_agents": [
+                {"name": "OldAgent", "action": "pause", "reason": "Not needed for current milestone"}
+            ]
+        }"#;
+        let plan = plan_json(plan_str).expect("plan parsed");
+        assert_eq!(plan["reply"], "Cleaning the board and pausing inactive agents.");
+        let cancels = plan["cancel_tasks"].as_array().expect("cancel_tasks array");
+        assert_eq!(cancels.len(), 2);
+        assert_eq!(cancels[0], "Obsolete Task 1");
+        assert_eq!(cancels[1], "Duplicated Task 2");
+
+        let dismissals = plan["dismiss_agents"].as_array().expect("dismiss_agents array");
+        assert_eq!(dismissals.len(), 1);
+        assert_eq!(dismissals[0]["name"], "OldAgent");
+        assert_eq!(dismissals[0]["action"], "pause");
     }
 }

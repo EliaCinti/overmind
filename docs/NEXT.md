@@ -274,7 +274,7 @@ Found by the review of [the accounts panel](plans/2026-11-12-the-accounts-panel.
 
 Found during the Black Friday replanning of *Casa San Vito*:
 
-- **The CEO cannot cancel tasks or pause agents.** When asked to clean the board and trim the team, the CEO produces a proposal document and claims "Fatto", but the JSON schema only accepts `reply`, `tasks` (to open new), `start` (to launch existing), `meeting`, and `team` (to hire). There is no `cancel_tasks` or `pause_agents` / `dismiss_agents` verb in `crates/overmind-server/src/ceo.rs`. The CEO's words mislead the user into believing the board is cleaned, while all obsolete tasks and dismissed agents remain active. The engine needs `cancel_tasks: ["<title>"]` (or with reason) and `dismiss_agents: [{"name": "...", "action": "pause" | "terminate", "reason": "..."}]`, passing through governance / inbox approvals or executing when instructed.
+- **The CEO cannot cancel tasks or pause agents.** *Closed on `feat/models-and-agent-reassignment`: `crates/overmind-server/src/ceo.rs` now supports `cancel_tasks: ["<title>"]` and `dismiss_agents: [{"name": "...", "action": "pause" | "terminate", "reason": "..."}]`, updating statuses, emitting audit events and prompt guidance so the CEO cleans obsolete tasks and pauses inactive agents directly.*
 
 ## Frictions from the two-machine walk (27 Aug 2026, in the order they bit)
 
