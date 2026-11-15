@@ -270,6 +270,12 @@ Found by the review of [the accounts panel](plans/2026-11-12-the-accounts-panel.
 - **Two uncaged processes still read a config the agent can write. Read in the code, not measured.** The economy probe (`claude auth status --json`, `economy.rs`) and the sign-in CLI (`sign_in.rs`) run outside the cage with `HOME=<data_dir>/agent-home`, whose `.claude/settings.json` a caged agent may write. If either subcommand runs something that file names — an `apiKeyHelper`, a hook — that is a way out of the cage, as the server's user. Narrower than the hole this closes (the owner's own `~/.claude`, run at his next Claude Code session), but the startup line that admitted the old one is gone. The fix is to run both with a home of their own that no run can write, or to measure that neither reads `settings.json`, and then a threat-model line either way. Shared across companies too, as the owner's `~/.claude` was: one company's run can leave hooks for the next.
 - **Disconnecting the active account promotes nobody**, even with another account of the same provider still connected, and every run of that provider is refused until the owner makes one active. Deliberate for now (the confirmation says so since this review); promoting one automatically is a default and wants a line in ADR-0051 first.
 
+## Debts from the CEO's loop (15 Nov 2026)
+
+Found during the Black Friday replanning of *Casa San Vito*:
+
+- **The CEO cannot cancel tasks or pause agents.** When asked to clean the board and trim the team, the CEO produces a proposal document and claims "Fatto", but the JSON schema only accepts `reply`, `tasks` (to open new), `start` (to launch existing), `meeting`, and `team` (to hire). There is no `cancel_tasks` or `pause_agents` / `dismiss_agents` verb in `crates/overmind-server/src/ceo.rs`. The CEO's words mislead the user into believing the board is cleaned, while all obsolete tasks and dismissed agents remain active. The engine needs `cancel_tasks: ["<title>"]` (or with reason) and `dismiss_agents: [{"name": "...", "action": "pause" | "terminate", "reason": "..."}]`, passing through governance / inbox approvals or executing when instructed.
+
 ## Frictions from the two-machine walk (27 Aug 2026, in the order they bit)
 
 The owner and a friend ran the walk: a fresh install on the friend's machine, shared over the tailnet. What bit, ranked:
