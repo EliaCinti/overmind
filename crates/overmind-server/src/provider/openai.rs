@@ -38,7 +38,7 @@ CONFIG_ARG=""
 if [ -n "$OVERMIND_REASONING_EFFORT" ]; then
   CONFIG_ARG="-c model_reasoning_effort=\"$OVERMIND_REASONING_EFFORT\""
 fi
-exec codex exec $MODEL_ARG $CONFIG_ARG --json --dangerously-bypass-approvals-and-sandbox --ephemeral "$OVERMIND_TASK_PROMPT""#
+exec codex exec $MODEL_ARG $CONFIG_ARG --skip-git-repo-check --json --dangerously-bypass-approvals-and-sandbox --ephemeral "$OVERMIND_TASK_PROMPT""#
             .to_string()
     }
 
