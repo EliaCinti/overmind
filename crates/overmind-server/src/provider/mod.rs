@@ -203,10 +203,27 @@ pub fn current() -> &'static dyn Provider {
     &claude_code::ClaudeCode
 }
 
+/// The provider implementation that bills to `vendor`.
+pub fn for_vendor(vendor: &str) -> &'static dyn Provider {
+    match vendor {
+        "openai" => &openai::OpenAI,
+        "google" => &google::Google,
+        _ => &claude_code::ClaudeCode,
+    }
+}
+
+/// The provider implementation responsible for running `model`.
+pub fn for_model(model: &str) -> &'static dyn Provider {
+    let vendor = crate::model::provider_of(model).unwrap_or("anthropic");
+    for_vendor(vendor)
+}
+
 /// Every provider this build knows, configured or not: what the accounts panel
 /// lists and what the server's environment is read for.
 pub fn all() -> &'static [&'static dyn Provider] {
-    &[&claude_code::ClaudeCode]
+    &[&claude_code::ClaudeCode, &openai::OpenAI, &google::Google]
 }
 
 pub mod claude_code;
+pub mod google;
+pub mod openai;

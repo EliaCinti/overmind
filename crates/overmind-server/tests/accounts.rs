@@ -480,6 +480,7 @@ async fn instance_with_stub(
             agent_cmd: Some(format!("sh {}", script.display())),
             data_dir: root.join("data"),
             heartbeat_ms: 1_000_000,
+            sandbox: false,
             ..overmind_server::Config::default()
         },
     )
@@ -1030,4 +1031,107 @@ async fn ceo_turn_without_active_account_refuses_with_connect_account_remedy() {
     assert_eq!(s, StatusCode::CONFLICT, "{raw}");
     assert_eq!(body["remedy"]["kind"], "connect_account", "{raw}");
     assert_eq!(body["remedy"]["provider"], "anthropic", "{raw}");
+}
+
+#[tokio::test]
+async fn openai_and_google_accounts_can_be_linked_activated_and_spawned() {
+    let root = unique_root("openai-google");
+    let state = boot(&root, EnvCredentials::default()).await;
+
+    // Link OpenAI key
+    let openai_acc = accounts::link(
+        &state,
+        "openai",
+        Kind::Key,
+        "sk-proj-testkeyopenai1234567890",
+        Some("My OpenAI Key"),
+    )
+    .await
+    .expect("link openai");
+    assert!(openai_acc.active);
+    assert_eq!(openai_acc.label, "My OpenAI Key");
+
+    // Link Google key
+    let google_acc = accounts::link(
+        &state,
+        "google",
+        Kind::Key,
+        "AIzaSyTestGoogleKey1234567890",
+        Some("My Gemini Key"),
+    )
+    .await
+    .expect("link google");
+    assert!(google_acc.active);
+    assert_eq!(google_acc.label, "My Gemini Key");
+
+    // Verify model-to-provider routing
+    let p_astra = overmind_server::provider::for_model("gpt-6-astra");
+    assert_eq!(p_astra.id(), "openai");
+    assert_eq!(p_astra.vendor(), "openai");
+
+    let p_gemini = overmind_server::provider::for_model("gemini-argon");
+    assert_eq!(p_gemini.id(), "google");
+    assert_eq!(p_gemini.vendor(), "google");
+
+    let p_claude = overmind_server::provider::for_model("claude-opus-5-5");
+    assert_eq!(p_claude.id(), "claude-code");
+    assert_eq!(p_claude.vendor(), "anthropic");
+
+    // Verify spawn credential injection for OpenAI
+    let spawn_openai = accounts::for_spawn(&state, p_astra)
+        .await
+        .expect("spawn openai");
+    assert_eq!(spawn_openai.account_id.as_deref(), Some(openai_acc.id.as_str()));
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c").arg("echo \"$OPENAI_API_KEY\"");
+    spawn_openai.apply(&mut cmd);
+    let out = cmd.output().expect("run sh");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "sk-proj-testkeyopenai1234567890"
+    );
+
+    // Verify spawn credential injection for Google
+    let spawn_google = accounts::for_spawn(&state, p_gemini)
+        .await
+        .expect("spawn google");
+    assert_eq!(spawn_google.account_id.as_deref(), Some(google_acc.id.as_str()));
+    let mut cmd_g = std::process::Command::new("sh");
+    cmd_g.arg("-c").arg("echo \"$GEMINI_API_KEY\"");
+    spawn_google.apply(&mut cmd_g);
+    let out_g = cmd_g.output().expect("run sh");
+    assert_eq!(
+        String::from_utf8_lossy(&out_g.stdout).trim(),
+        "AIzaSyTestGoogleKey1234567890"
+    );
+}
+
+#[tokio::test]
+async fn providers_api_lists_anthropic_openai_and_google() {
+    let (_state, app, _root) = instance_with_stub("providers-api", "#!/bin/sh\nexit 0\n").await;
+    let (s, body, raw) = send(&app, "GET", "/api/accounts", None).await;
+    assert_eq!(s, StatusCode::OK, "{raw}");
+
+    let providers = body["providers"].as_array().expect("providers list");
+    let vendors: Vec<&str> = providers
+        .iter()
+        .filter_map(|p| p["provider"].as_str())
+        .collect();
+    assert!(vendors.contains(&"anthropic"), "contains anthropic: {vendors:?}");
+    assert!(vendors.contains(&"openai"), "contains openai: {vendors:?}");
+    assert!(vendors.contains(&"google"), "contains google: {vendors:?}");
+
+    // Check OpenAI descriptor supports key
+    let openai = providers
+        .iter()
+        .find(|p| p["provider"] == "openai")
+        .expect("openai provider");
+    assert_eq!(openai["kinds"]["key"]["shape"], "key");
+
+    // Check Google descriptor supports key
+    let google = providers
+        .iter()
+        .find(|p| p["provider"] == "google")
+        .expect("google provider");
+    assert_eq!(google["kinds"]["key"]["shape"], "key");
 }

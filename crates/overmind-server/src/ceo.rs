@@ -288,13 +288,18 @@ pub async fn post_user_message(
         return Err(CeoError::Invalid("message must not be empty".into()));
     }
     // ADR-0051 decision 4: check active account before launching the turn
-    let provider = crate::provider::current();
-    if crate::accounts::active(&state.pool, provider.vendor())
+    let (traits_json,): (String,) = sqlx::query_as("SELECT traits FROM agents WHERE id = ?")
+        .bind(agent_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .unwrap_or_else(|| (String::new(),));
+    let model = crate::runner::trait_model(&traits_json);
+    let vendor = crate::model::provider_of(&model).unwrap_or("anthropic");
+    if crate::accounts::active(&state.pool, vendor)
         .await?
         .is_none()
     {
-        let (message, remedy) =
-            crate::accounts::no_payer(state, company_id, provider.vendor()).await;
+        let (message, remedy) = crate::accounts::no_payer(state, company_id, vendor).await;
         return Err(CeoError::Remediable { message, remedy });
     }
     let conversation_id = get_or_create_conversation(state, company_id, agent_id).await?;
@@ -1496,35 +1501,36 @@ pub(crate) async fn run_adapter(
     // is what remains under the cap once *other* work in flight is counted, and
     // not this turn's own placeholder counted against itself.
     let ceiling = check.headroom();
+    let model = crate::runner::trait_model(traits);
+    let provider = crate::provider::for_model(&model);
     // Who pays for the turn, decided once, before it starts (ADR-0051).
-    let (outcome, account_id) =
-        match crate::accounts::for_spawn(state, crate::provider::current()).await {
-            Ok(creds) => (
-                spawn_adapter(
-                    state,
-                    turn.activity_key,
-                    cwd,
-                    prompt,
-                    traits,
-                    memory_context,
-                    ceiling,
-                    &creds,
-                )
-                .await,
-                creds.account_id,
-            ),
-            Err(crate::accounts::AccountError::NoActiveAccount(vendor)) => {
-                let (message, remedy) =
-                    crate::accounts::no_payer(state, turn.company_id, &vendor).await;
-                (Err(CeoError::Remediable { message, remedy }), None)
-            }
-            Err(e) => (
-                Err(CeoError::Invalid(format!(
-                    "the active account cannot be read: {e}"
-                ))),
-                None,
-            ),
-        };
+    let (outcome, account_id) = match crate::accounts::for_spawn(state, provider).await {
+        Ok(creds) => (
+            spawn_adapter(
+                state,
+                turn.activity_key,
+                cwd,
+                prompt,
+                traits,
+                memory_context,
+                ceiling,
+                &creds,
+            )
+            .await,
+            creds.account_id,
+        ),
+        Err(crate::accounts::AccountError::NoActiveAccount(vendor)) => {
+            let (message, remedy) =
+                crate::accounts::no_payer(state, turn.company_id, &vendor).await;
+            (Err(CeoError::Remediable { message, remedy }), None)
+        }
+        Err(e) => (
+            Err(CeoError::Invalid(format!(
+                "the active account cannot be read: {e}"
+            ))),
+            None,
+        ),
+    };
 
     // Whatever happened, the money is spent and the hold must go: a reservation
     // that outlives its turn is a leak only a restart would clear.
@@ -1559,7 +1565,7 @@ pub(crate) async fn run_adapter(
     // *after* the money is settled, because a plan that has run out does not
     // make the turn we just paid for un-happen.
     let Ok(output) = &outcome else { return outcome };
-    let Some(window) = crate::provider::current().plan_window(output) else {
+    let Some(window) = provider.plan_window(output) else {
         return outcome;
     };
     state.set_plan_window(window.clone());
@@ -1614,8 +1620,11 @@ async fn spawn_adapter(
     // gets and what actually confines it must be the same answer, and asking
     // twice let them differ (ADR-0023).
     let held = crate::sandbox::confinement(&state.config, &cage);
+    let model = crate::runner::trait_model(traits);
+    let provider = crate::provider::for_model(&model);
     let agent_cmd = crate::runner::agent_command(
         state,
+        provider,
         held.is_real(),
         mcp.as_ref().map(|m| m.path.as_path()),
         ceiling_cents,
@@ -1652,6 +1661,7 @@ async fn spawn_adapter(
         activity_key,
         child,
         state.config.session_timeout_secs,
+        provider,
     )
     .await;
     state.clear_activity(activity_key);

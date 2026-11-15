@@ -302,15 +302,13 @@ pub(crate) async fn drain_narrating(
     key: &str,
     mut child: tokio::process::Child,
     timeout_secs: u64,
+    provider: &'static dyn crate::provider::Provider,
 ) -> std::io::Result<Drained> {
     use tokio::io::AsyncBufReadExt;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let state2 = state.clone();
     let key2 = key.to_string();
-    // Bound once, outside the loop: the provider is a `&'static dyn`, so this
-    // costs nothing and keeps the hot path free of a lookup per line.
-    let provider = crate::provider::current();
     // Shared with the readers rather than returned by them: a run killed at
     // its deadline may leave a grandchild holding the pipe open, so its reader
     // never ends -- and what it had read by then is the run's only account of
@@ -1252,7 +1250,8 @@ pub async fn start_task(
     // up front with a remedy that opens the accounts panel. The row is enough
     // here: the secret is read once, at the spawn, where a failure to read it
     // has its own outcome.
-    let vendor = crate::provider::current().vendor();
+    let model = trait_model(&agent_traits);
+    let vendor = crate::model::provider_of(&model).unwrap_or("anthropic");
     if crate::accounts::active(&state.pool, vendor)
         .await?
         .is_none()
@@ -1580,6 +1579,7 @@ pub(crate) fn trait_reasoning_effort(traits_json: &str) -> Option<String> {
 
 pub(crate) fn agent_command(
     state: &AppState,
+    provider: &dyn crate::provider::Provider,
     caged: bool,
     mcp_config: Option<&Path>,
     ceiling_cents: Option<i64>,
@@ -1597,7 +1597,7 @@ pub(crate) fn agent_command(
     let bound = ceiling_cents
         .filter(|c| *c > 0)
         .map(|cents| crate::provider::Bound::Money { cents });
-    crate::provider::current().invoke(&crate::provider::TurnSpec {
+    provider.invoke(&crate::provider::TurnSpec {
         caged,
         mcp_config,
         bound,
@@ -2140,8 +2140,11 @@ async fn run_process(ctx: &SessionContext, resume: bool) -> Outcome {
             Err(_) => None,
         }
     };
+    let model = trait_model(&ctx.agent_traits);
+    let provider = crate::provider::for_model(&model);
     let agent_cmd = agent_command(
         &ctx.state,
+        provider,
         held.is_real(),
         mcp.as_ref().map(|m| m.path.as_path()),
         ceiling,
@@ -2266,7 +2269,7 @@ async fn run_process(ctx: &SessionContext, resume: bool) -> Outcome {
     // Who pays for this run is decided now, once (ADR-0051): a switch of
     // account while it runs takes effect at the next spawn, and the session
     // records the one it was given so its cost event can say so truthfully.
-    let creds = match crate::accounts::for_spawn(&ctx.state, crate::provider::current()).await {
+    let creds = match crate::accounts::for_spawn(&ctx.state, provider).await {
         Ok(c) => c,
         Err(crate::accounts::AccountError::NoActiveAccount(vendor)) => {
             let (error, remedy) =
@@ -2336,7 +2339,7 @@ async fn run_process(ctx: &SessionContext, resume: bool) -> Outcome {
     let timeout_secs = ctx.state.config.session_timeout_secs;
     // Drained line by line so the run narrates itself while it happens
     // (ADR-0039); the narration is cleared with the run, however it ends.
-    let drained = drain_narrating(&ctx.state, &ctx.session_id, child, timeout_secs).await;
+    let drained = drain_narrating(&ctx.state, &ctx.session_id, child, timeout_secs, provider).await;
     ctx.state.clear_activity(&ctx.session_id);
     match drained {
         Ok(out) if out.timed_out => {
@@ -2366,7 +2369,7 @@ async fn run_process(ctx: &SessionContext, resume: bool) -> Outcome {
             // What the run learned about the plan on its way past (ADR-0030).
             // Read from success and failure alike: a run that was *refused* for
             // running out is exactly the one whose report matters most.
-            if let Some(window) = crate::provider::current().plan_window(&output) {
+            if let Some(window) = provider.plan_window(&output) {
                 ctx.state.set_plan_window(window);
             }
             let exit_code = out.status.code().unwrap_or(-1);
@@ -2401,6 +2404,8 @@ async fn owns(
 }
 
 async fn finalize(ctx: &SessionContext, outcome: Outcome) -> Result<(), RunnerError> {
+    let model = trait_model(&ctx.agent_traits);
+    let provider = crate::provider::for_model(&model);
     struct Final {
         session_status: &'static str,
         output: String,
@@ -2449,11 +2454,11 @@ async fn finalize(ctx: &SessionContext, outcome: Outcome) -> Result<(), RunnerEr
         Outcome::AgentFailure { output, exit_code } => Final {
             session_status: "failed",
             last_error: Some(
-                crate::provider::current()
+                provider
                     .failure(&output)
                     .unwrap_or_else(|| format!("agent exited with code {exit_code}")),
             ),
-            bound: crate::provider::current()
+            bound: provider
                 .stopped_at_bound(&output)
                 .then_some(crate::i18n::Stop::Ceiling),
             output,
@@ -2706,15 +2711,11 @@ async fn finalize(ctx: &SessionContext, outcome: Outcome) -> Result<(), RunnerEr
     let last_error = if empty_handed {
         // What the adapter said, when it said anything: "Credit balance is too
         // low" is a better answer than any sentence written here.
-        Some(
-            crate::provider::current()
-                .failure(&f.output)
-                .unwrap_or_else(|| {
-                    "the run wrote no file, so there is nothing to review — only the \
+        Some(provider.failure(&f.output).unwrap_or_else(|| {
+            "the run wrote no file, so there is nothing to review — only the \
              adapter's own output"
-                        .to_string()
-                }),
-        )
+                .to_string()
+        }))
     } else {
         f.last_error.clone()
     };
@@ -2750,7 +2751,7 @@ async fn finalize(ctx: &SessionContext, outcome: Outcome) -> Result<(), RunnerEr
     .execute(&mut *tx)
     .await?;
 
-    if let Some(adapter_sid) = crate::provider::current().session_id(&f.output) {
+    if let Some(adapter_sid) = provider.session_id(&f.output) {
         sqlx::query("UPDATE agent_task_sessions SET adapter_session_id = ? WHERE id = ?")
             .bind(&adapter_sid)
             .bind(&ctx.session_id)
@@ -2907,7 +2908,7 @@ async fn finalize(ctx: &SessionContext, outcome: Outcome) -> Result<(), RunnerEr
     // object with total_cost_usd and usage. Missing/unparseable cost is not
     // an error — the session already carries the full output.
     let mut costed: Option<String> = None;
-    if let Some(cost) = crate::provider::current().cost(&f.output) {
+    if let Some(cost) = provider.cost(&f.output) {
         // The account is the one the run was spawned on, read off the session
         // rather than asked of the accounts now: it may have changed since.
         let session: Option<(String, Option<String>)> =
@@ -2928,7 +2929,7 @@ async fn finalize(ctx: &SessionContext, outcome: Outcome) -> Result<(), RunnerEr
             .bind(&agent_id)
             .bind(&ctx.task_id)
             .bind(&ctx.session_id)
-            .bind(crate::provider::current().id())
+            .bind(provider.id())
             .bind(&cost.model)
             .bind(cost.input_tokens)
             .bind(cost.cached_input_tokens)
@@ -3556,12 +3557,15 @@ mod adapter_command_tests {
     #[tokio::test]
     async fn the_permission_flag_never_travels_without_the_cage() {
         let state = state_with(None).await;
+        let provider = crate::provider::current();
         assert!(
-            agent_command(&state, true, None, None).contains("--dangerously-skip-permissions"),
+            agent_command(&state, provider, true, None, None)
+                .contains("--dangerously-skip-permissions"),
             "a caged agent that cannot write is a read-only agent"
         );
         assert!(
-            !agent_command(&state, false, None, None).contains("--dangerously-skip-permissions"),
+            !agent_command(&state, provider, false, None, None)
+                .contains("--dangerously-skip-permissions"),
             "uncaged, the CLI's own prompt is the only boundary left"
         );
     }
@@ -3571,8 +3575,15 @@ mod adapter_command_tests {
     #[tokio::test]
     async fn a_configured_command_is_left_exactly_as_written() {
         let state = state_with(Some("sh /my/stub.sh".into())).await;
-        assert_eq!(agent_command(&state, true, None, None), "sh /my/stub.sh");
-        assert_eq!(agent_command(&state, false, None, None), "sh /my/stub.sh");
+        let provider = crate::provider::current();
+        assert_eq!(
+            agent_command(&state, provider, true, None, None),
+            "sh /my/stub.sh"
+        );
+        assert_eq!(
+            agent_command(&state, provider, false, None, None),
+            "sh /my/stub.sh"
+        );
     }
 }
 
@@ -3735,16 +3746,17 @@ mod ceiling_tests {
     #[tokio::test]
     async fn the_ceiling_reaches_the_adapter_only_when_there_is_one() {
         let state = default_state().await;
-        let with = agent_command(&state, true, None, Some(4981));
+        let provider = crate::provider::current();
+        let with = agent_command(&state, provider, true, None, Some(4981));
         assert!(with.contains("--max-budget-usd 49.81"), "{with}");
 
         // Uncapped: no flag at all.
-        let without = agent_command(&state, true, None, None);
+        let without = agent_command(&state, provider, true, None, None);
         assert!(!without.contains("--max-budget-usd"), "{without}");
 
         // Zero would refuse the run at its first token, and whether it may run
         // at all is the gate's decision, already made before we got here.
-        let zero = agent_command(&state, true, None, Some(0));
+        let zero = agent_command(&state, provider, true, None, Some(0));
         assert!(!zero.contains("--max-budget-usd"), "{zero}");
     }
 
@@ -3761,8 +3773,9 @@ mod ceiling_tests {
         )
         .await
         .expect("in-memory db");
+        let provider = crate::provider::current();
         assert_eq!(
-            agent_command(&state, true, None, Some(4981)),
+            agent_command(&state, provider, true, None, Some(4981)),
             "sh /my/stub.sh"
         );
     }

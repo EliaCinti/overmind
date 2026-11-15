@@ -117,6 +117,7 @@ async fn setup() -> TestEnv {
     let config = overmind_server::Config {
         agent_cmd: Some(format!("sh {}", script_path.display())),
         data_dir: root.join("data"),
+        sandbox: false,
         ..overmind_server::Config::default()
     };
     let state = overmind_server::init_with("sqlite::memory:", config)
