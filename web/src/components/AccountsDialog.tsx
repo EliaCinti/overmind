@@ -257,6 +257,20 @@ export function AccountsDialog({
     }
   };
 
+  const accountDisplayName = (a: Account) => {
+    if (a.label && a.label !== "unknown") return a.label;
+    if (a.kind === "subscription") {
+      return t("accounts.subscriptionDisplay", { provider: providerTitle(a.provider) });
+    }
+    if (a.last_four) {
+      return t("accounts.keyWithLastFour", {
+        provider: providerTitle(a.provider),
+        last4: a.last_four,
+      });
+    }
+    return t("accounts.keyDisplay", { provider: providerTitle(a.provider) });
+  };
+
   return (
     <Dialog
       open={open}
@@ -310,7 +324,7 @@ export function AccountsDialog({
                       {activeAccount ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
                           <Check className="h-3 w-3" />
-                          {t("accounts.activeBadge")}: {activeAccount.label}
+                          {t("accounts.activeBadge")}: {accountDisplayName(activeAccount)}
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-500">
@@ -339,7 +353,7 @@ export function AccountsDialog({
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-2">
                                     <span className="truncate text-sm font-medium">
-                                      {a.label}
+                                      {accountDisplayName(a)}
                                     </span>
                                     {a.active && (
                                       <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary uppercase tracking-wider">
