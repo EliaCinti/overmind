@@ -154,7 +154,7 @@ pub fn lookup(id: &str) -> Option<&'static Model> {
         "opus-5.5" | "opus-5-5" | "claude-opus-5.5" => "claude-opus-5-5",
         "fable" | "opus-fable" | "claude-opus-fable" => "claude-opus-fable",
         "astra" | "gpt-6-astra" => "gpt-6-astra",
-        "gpt-6.1" => "gpt-6-1",
+        "gpt-6.1" | "gpt-6.1-sol" | "gpt-6-1-sol" => "gpt-6-1",
         "argon" => "gemini-argon",
         "hydrogen" => "gemini-hydrogen",
         other => other,

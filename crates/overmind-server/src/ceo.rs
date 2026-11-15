@@ -2228,13 +2228,18 @@ mod tests {
             ]
         }"#;
         let plan = plan_json(plan_str).expect("plan parsed");
-        assert_eq!(plan["reply"], "Cleaning the board and pausing inactive agents.");
+        assert_eq!(
+            plan["reply"],
+            "Cleaning the board and pausing inactive agents."
+        );
         let cancels = plan["cancel_tasks"].as_array().expect("cancel_tasks array");
         assert_eq!(cancels.len(), 2);
         assert_eq!(cancels[0], "Obsolete Task 1");
         assert_eq!(cancels[1], "Duplicated Task 2");
 
-        let dismissals = plan["dismiss_agents"].as_array().expect("dismiss_agents array");
+        let dismissals = plan["dismiss_agents"]
+            .as_array()
+            .expect("dismiss_agents array");
         assert_eq!(dismissals.len(), 1);
         assert_eq!(dismissals[0]["name"], "OldAgent");
         assert_eq!(dismissals[0]["action"], "pause");

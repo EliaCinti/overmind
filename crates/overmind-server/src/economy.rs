@@ -267,8 +267,12 @@ async fn probe(
         Ok(Err(e)) => return Err(format!("could not run the agent CLI: {e}")),
         Err(_) => return Err("the agent CLI did not answer within 20s".into()),
     };
-    serde_json::from_slice::<Value>(&out.stdout)
-        .map_err(|e| format!("the agent CLI's answer was not JSON: {e}"))
+    if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
+        Ok(v)
+    } else {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(serde_json::json!({ "raw": text }))
+    }
 }
 
 /// Who a credential belongs to, as the provider's own probe says -- asked
