@@ -523,7 +523,11 @@ fn adapter_paths(home: Option<&Path>) -> Vec<PathBuf> {
         return Vec::new();
     };
     // Where it keeps credentials, sessions and settings.
-    vec![home.join(".claude"), home.join(".claude.json")]
+    vec![
+        home.join(".claude"),
+        home.join(".claude.json"),
+        home.join(".codex"),
+    ]
 }
 
 /// Paths the adapter needs to *read*, never to write: its own sign-in (M23) and
@@ -551,6 +555,7 @@ fn adapter_read_paths(home: Option<&Path>) -> Vec<PathBuf> {
         // the CLI bypasses the login Keychain entirely.
         home.join(".local/bin"),
         home.join(".local/share/claude"),
+        home.join(".codex"),
     ]
 }
 
@@ -652,7 +657,7 @@ fn profile(config: &Config, cage: &Cage<'_>, server_home: Option<&Path>) -> Opti
         r#"(version 1)
 (import "/System/Library/Sandbox/Profiles/bsd.sb")
 (deny default)
-(allow process-exec process-fork signal)
+(allow process-exec process-fork signal process-info*)
 (allow file-read-metadata)
 
 ; Enough of the system to exist: the loader, the shells, the toolchain.
@@ -672,7 +677,7 @@ fn profile(config: &Config, cage: &Cage<'_>, server_home: Option<&Path>) -> Opti
 ; The network stays open: reaching the API is the job. This is the boundary
 ; this profile explicitly does not draw (ADR-0023).
 (allow network* system-socket)
-(allow sysctl-read mach-lookup ipc-posix-shm iokit-open)
+(allow sysctl-read sysctl-write mach-lookup ipc-posix-shm* ipc-posix-sem* iokit-open)
 "#
     ))
 }
@@ -937,6 +942,28 @@ pub async fn lay_out_data_dir(config: &Config) -> std::io::Result<()> {
             std::fs::create_dir_all(&root)?;
             mkdir_mode(&home, 0o700)?;
             mkdir_mode(&home.join(".claude"), 0o700)?;
+            mkdir_mode(&home.join(".codex"), 0o700)?;
+            if let Some(server_home) = std::env::var_os("HOME").map(PathBuf::from) {
+                let host_codex = server_home.join(".codex");
+                let agent_codex = home.join(".codex");
+                if host_codex.is_dir() {
+                    for f in ["auth.json", "config.toml"] {
+                        let src = host_codex.join(f);
+                        let dst = agent_codex.join(f);
+                        if src.is_file() && !dst.exists() {
+                            let _ = std::fs::copy(&src, &dst);
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                let _ = std::fs::set_permissions(
+                                    &dst,
+                                    std::fs::Permissions::from_mode(0o600),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             Ok(())
         }
     })

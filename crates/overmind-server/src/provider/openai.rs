@@ -27,7 +27,8 @@ impl Provider for OpenAI {
     }
 
     fn invoke(&self, _spec: &TurnSpec<'_>) -> String {
-        r#"MODEL_ARG=""
+        r#"export CODEX_HOME="$HOME/.codex"
+MODEL_ARG=""
 case "$OVERMIND_AGENT_MODEL" in
   gpt-6-astra) MODEL_ARG="-m gpt-6-astra" ;;
   gpt-6-1|gpt-6.1|gpt-6.1-sol) MODEL_ARG="-m gpt-6.1-sol" ;;
