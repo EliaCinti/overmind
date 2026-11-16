@@ -255,7 +255,10 @@ pub async fn record_turn_cost(
     account_id: Option<&str>,
     output: &str,
 ) -> bool {
-    let Some(cost) = crate::provider::current().cost(output) else {
+    let Some((cost, provider)) = crate::provider::all()
+        .iter()
+        .find_map(|p| p.cost(output).map(|c| (c, *p)))
+    else {
         return false;
     };
     let now = chrono::Utc::now().to_rfc3339();
@@ -268,7 +271,7 @@ pub async fn record_turn_cost(
     .bind(uuid::Uuid::now_v7().to_string())
     .bind(company_id)
     .bind(agent_id)
-    .bind(crate::provider::current().id())
+    .bind(provider.id())
     .bind(&cost.model)
     .bind(cost.input_tokens)
     .bind(cost.cached_input_tokens)

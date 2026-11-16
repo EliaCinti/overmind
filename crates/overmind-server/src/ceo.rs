@@ -1034,7 +1034,9 @@ async fn run_agent_turn_inner(
     // `agent_text` degrades to the raw stream itself. Bookkeeping is never a
     // reply: say what happened instead, with the window when it was reported.
     let reply = if looks_like_adapter_stream(&reply) {
-        match crate::provider::current().plan_window(&output) {
+        let model = crate::runner::trait_model(&traits);
+        let provider = crate::provider::for_model(&model);
+        match provider.plan_window(&output) {
             Some(w) => format!(
                 "The agent could not produce a reply: the subscription's {} window is exhausted. It resets at {}.",
                 w.window.replace('_', "-"),
@@ -1848,12 +1850,52 @@ fn turn_failure(code: Option<i32>, stderr: &str, stdout: &str) -> String {
 /// bookkeeping. Raw output is returned unchanged when there is no envelope,
 /// which keeps every stub and any other adapter working.
 pub(crate) fn agent_text(output: &str) -> String {
-    last_json_object(output)
+    if let Some(res) = last_json_object(output)
         .as_ref()
         .and_then(|v| v.get("result"))
         .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| output.to_string())
+    {
+        return res.to_string();
+    }
+
+    let mut codex_texts = Vec::new();
+    let mut gemini_texts = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) == Some("item.completed") {
+            if let Some(item) = v.get("item") {
+                if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        let t = text.trim();
+                        if !t.is_empty() {
+                            codex_texts.push(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(text) = v.pointer("/candidates/0/content/parts/0/text").and_then(Value::as_str) {
+            let t = text.trim();
+            if !t.is_empty() {
+                gemini_texts.push(t.to_string());
+            }
+        }
+    }
+
+    if !codex_texts.is_empty() {
+        return codex_texts.join("\n\n");
+    }
+    if !gemini_texts.is_empty() {
+        return gemini_texts.join("\n\n");
+    }
+
+    output.to_string()
 }
 
 /// Is the last message in this thread the user's — i.e. unanswered?
@@ -1916,24 +1958,41 @@ pub(crate) fn assistant_words_in(stream: &str) -> Option<String> {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
-        if v.get("type").and_then(Value::as_str) != Some("assistant") {
-            continue;
-        }
-        let Some(content) = v
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        for block in content {
-            if block.get("type").and_then(Value::as_str) == Some("text")
-                && let Some(t) = block.get("text").and_then(Value::as_str)
-            {
-                let t = t.trim();
-                if !t.is_empty() {
-                    words.push(t.to_string());
+        if v.get("type").and_then(Value::as_str) == Some("assistant") {
+            let Some(content) = v
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for block in content {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(t) = block.get("text").and_then(Value::as_str)
+                {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        words.push(t.to_string());
+                    }
                 }
+            }
+        }
+        if v.get("type").and_then(Value::as_str) == Some("item.completed") {
+            if let Some(item) = v.get("item") {
+                if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        let t = t.trim();
+                        if !t.is_empty() {
+                            words.push(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(t) = v.pointer("/candidates/0/content/parts/0/text").and_then(Value::as_str) {
+            let t = t.trim();
+            if !t.is_empty() {
+                words.push(t.to_string());
             }
         }
     }
@@ -1968,10 +2027,11 @@ pub(crate) fn find_json_object(
         // inside a task description does not end the object early.
         let mut candidates: Vec<Value> = Vec::new();
         for (at, _) in haystack.match_indices('{') {
-            let opens_line = haystack[..at]
+            let line_prefix = haystack[..at]
                 .rfind('\n')
-                .map_or(at == 0, |nl| haystack[nl + 1..at].trim().is_empty())
-                || at == 0;
+                .map_or(&haystack[..at], |nl| &haystack[nl + 1..at])
+                .trim();
+            let opens_line = line_prefix.is_empty() || line_prefix.starts_with("```");
             if !opens_line {
                 continue;
             }
@@ -2243,5 +2303,30 @@ mod tests {
         assert_eq!(dismissals.len(), 1);
         assert_eq!(dismissals[0]["name"], "OldAgent");
         assert_eq!(dismissals[0]["action"], "pause");
+    }
+
+    #[test]
+    fn parses_codex_stream_agent_text_and_plan() {
+        let codex_stream = r#"{"type":"thread.started","thread_id":"thread_abc"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Ciao Elia, ho esaminato la situazione.\n\n```json\n{\"reply\": \"Tutto pronto per procedere.\", \"tasks\": [{\"title\": \"Analisi\", \"description\": \"Analizza dati\", \"execution_kind\": \"knowledge\"}]}\n```"}}
+{"type":"turn.completed","usage":{"input_tokens":500,"output_tokens":80}}"#;
+
+        let text = agent_text(codex_stream);
+        assert!(text.contains("Ciao Elia, ho esaminato la situazione."));
+        assert!(!text.contains("thread.started"));
+        assert!(!text.contains("turn.completed"));
+
+        let plan = plan_json(codex_stream).expect("plan found in codex stream");
+        assert_eq!(plan["reply"], "Tutto pronto per procedere.");
+        assert_eq!(plan["tasks"][0]["title"], "Analisi");
+
+        // The extracted reply must not trigger looks_like_adapter_stream
+        let reply = plan["reply"].as_str().unwrap();
+        assert!(!looks_like_adapter_stream(reply));
+
+        // Assistant words in failure/degradation
+        let words = assistant_words_in(codex_stream).expect("words found");
+        assert!(words.contains("Ciao Elia"));
     }
 }
